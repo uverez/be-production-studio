@@ -678,5 +678,6 @@ document.addEventListener('keydown', (e) => {
 /* ---------------- boot ---------------- */
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
-if (new URLSearchParams(location.search).has('demo')) loadDemo();
+const inFrame = (() => { try { return window.self !== window.top; } catch { return true; } })();
+if (new URLSearchParams(location.search).has('demo') || location.hash === '#demo' || inFrame) loadDemo();
 else tryReopenLast();
