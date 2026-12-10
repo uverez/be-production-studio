@@ -107,3 +107,18 @@ td input:hover,td input:focus,td select:hover{border-color:var(--line);backgroun
 .stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px}
 .stat .v{font-size:22px;font-weight:700}
 .stat .l{color:var(--muted);font-size:13px}
+
+/* drop targets */
+.drop-hover{outline:2px dashed var(--accent);outline-offset:3px}
+/* edit timeline */
+.ed-preview{position:relative;background:#000;border-radius:var(--radius);aspect-ratio:16/9;max-height:52vh;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.ed-preview video,.ed-preview img{width:100%;height:100%;object-fit:contain}
+.ed-label{position:absolute;bottom:10px;right:12px;background:rgba(0,0,0,.7);padding:3px 8px;border-radius:4px;font-size:12px;direction:ltr}
+.ed-strip{display:flex;gap:4px;overflow-x:auto;padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}
+.ed-clip{position:relative;flex:none;height:84px;border-radius:6px;overflow:hidden;background:#000;border:2px solid var(--line);cursor:pointer}
+.ed-clip img,.ed-clip video{width:100%;height:100%;object-fit:cover;opacity:.85;pointer-events:none}
+.ed-clip.sel{border-color:var(--accent)}
+.ed-clip.cur{border-color:var(--green)}
+.ed-clip .ed-id{position:absolute;top:4px;right:6px;font-size:11px;font-family:monospace;background:rgba(0,0,0,.7);padding:1px 5px;border-radius:3px;direction:ltr}
+.ed-clip .ed-dur{position:absolute;bottom:4px;right:6px;font-size:11px;background:rgba(0,0,0,.7);padding:1px 5px;border-radius:3px}
+.ed-panel{margin-top:12px}

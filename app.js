@@ -13,6 +13,7 @@ const SECTIONS = [
   { id: 'storyboard', label: 'סטוריבורד' },
   { id: 'stills',     label: 'יצור שוטים' },
   { id: 'video',      label: 'יצור וידאו' },
+  { id: 'edit',       label: 'עריכה' },
 ];
 
 const DIRS = ['01_script', '02_budget', '03_shotlist', '04_locations', '05_characters',
@@ -95,7 +96,7 @@ function emptyProject(name) {
     currency: 'ILS', budget: 0, creditPrice: { Higgsfield: 0, ElevenLabs: 0, Magnific: 0, 'אחר': 0 },
     counter: 0,
     script: { file: '', text: '', scenes: [] },
-    shots: [], locations: [], characters: [], references: [], takes: [],
+    shots: [], locations: [], characters: [], references: [], takes: [], timeline: [],
   };
 }
 
@@ -194,6 +195,7 @@ async function openFolder(handle) {
       project = emptyProject(name);
       for (const d of DIRS) await store.dir(d);
     }
+    project.timeline = project.timeline || [];
     S.store = store; S.project = project;
     await save(); await idb.set('lastFolder', handle);
     S.section = 'overview'; render();
@@ -268,11 +270,19 @@ async function loadDemo() {
       await addTake(demoImage(`${sh.id} still ${k + 1}`, hue + k * 12), { shot: sh.id, kind: 'still', tool: 'Higgsfield', model: 'Soul', credits: 2, prompt: `${sh.desc}, cinematic, 35mm, moody light` });
     }
     if (sh.scene !== 'S03') for (let k = 0; k < 2; k++) {
-      await addTake(demoImage(`${sh.id} video ${k + 1}`, hue + 60 + k * 15), { shot: sh.id, kind: 'video', tool: 'Higgsfield', model: 'Kling', credits: 12, prompt: `${sh.desc}, slow camera move` });
+      let vf;
+      try { const r = await fetch(`demo/${sh.id}_v${k + 1}.mp4`); if (!r.ok) throw 0; vf = new File([await r.blob()], `${sh.id}_v${k + 1}.mp4`, { type: 'video/mp4' }); }
+      catch { vf = demoImage(`${sh.id} video ${k + 1}`, hue + 60 + k * 15); }
+      await addTake(vf, { shot: sh.id, kind: 'video', tool: 'Higgsfield', model: 'Kling', credits: 12, prompt: `${sh.desc}, slow camera move` });
     }
     sb.selected = true;
   }
   p.takes.find((t) => t.id === '0003_S01_SH01_TK02').selected = true;
+  for (const sh of ['S01_SH01', 'S01_SH02', 'S02_SH01']) takesOf(sh, 'video')[0].selected = true;
+  takesOf('S03_SH01', 'still')[1].selected = true;
+  p.timeline = p.shots.map((sh) => takesOf(sh.id, 'video').find((t) => t.selected) || takesOf(sh.id, 'still').find((t) => t.selected))
+    .filter(Boolean).map((t) => ({ take: t.id, in: 0, out: null, full: STILL_DUR }));
+  for (const c of p.timeline) c.full = await probeDuration(clipTake(c).file);
   S.section = new URLSearchParams(location.search).get('section') || 'overview'; render();
   toast('נטען פרויקט דמו. שינויים לא נשמרים לדיסק.');
 }
@@ -291,7 +301,7 @@ function render() {
   const counts = p ? {
     script: p.script.scenes.length, shotlist: p.shots.length, locations: p.locations.length, characters: p.characters.length,
     references: p.references.length, storyboard: p.takes.filter((t) => t.kind === 'storyboard').length,
-    stills: p.takes.filter((t) => t.kind === 'still').length, video: p.takes.filter((t) => t.kind === 'video').length,
+    stills: p.takes.filter((t) => t.kind === 'still').length, video: p.takes.filter((t) => t.kind === 'video').length, edit: (p.timeline || []).length,
   } : {};
   $('#nav').innerHTML = SECTIONS.map((s) => `<button class="${S.section === s.id ? 'active' : ''}" data-action="nav" data-id="${s.id}" ${p ? '' : 'disabled'}>
     <span>${s.label}</span><span class="count">${counts[s.id] ?? ''}</span></button>`).join('');
@@ -301,6 +311,7 @@ function render() {
   if (!p) { v.innerHTML = welcome(); return; }
   v.innerHTML = VIEWS[S.section]();
   hydrateMedia(v);
+  if (S.section === 'edit' && (p.timeline || []).length && !S.ed.playing) edShow(S.ed.sel >= 0 ? S.ed.sel : 0, false);
 }
 
 function renderCost() {
@@ -316,7 +327,7 @@ function renderCost() {
 async function hydrateMedia(root) {
   for (const el of root.querySelectorAll('[data-src]')) {
     const u = await S.store.url(el.dataset.src);
-    if (u) el.src = u;
+    if (u) el.src = el.tagName === 'VIDEO' ? u + '#t=0.3' : u;
   }
 }
 
@@ -413,13 +424,14 @@ const VIEWS = {
     if (!p.shots.length) return `<div class="empty">הסטוריבורד נבנה לפי השוטינג. אין עדיין שוטים.<br><button class="btn primary" data-action="nav" data-id="shotlist">לשוטינג</button></div>`;
     return `<div class="board">${p.shots.map((s) => {
       const sel = takesOf(s.id, 'storyboard').find((t) => t.selected) || takesOf(s.id, 'storyboard').slice(-1)[0];
-      return `<div class="frame">${sel ? thumb(sel) : `<div class="thumb" style="display:flex;align-items:center;justify-content:center;cursor:default"><span class="muted">אין פריים</span></div>`}
+      return `<div class="frame" data-drop-shot="${s.id}" data-drop-kind="storyboard">${sel ? thumb(sel) : `<div class="thumb" style="display:flex;align-items:center;justify-content:center;cursor:default"><span class="muted">אין פריים</span></div>`}
         <div class="meta"><span class="id">${s.id}</span> ${esc(s.desc)} <span class="muted">${esc(s.size)}</span><br>
         <button class="btn small" data-action="add-takes" data-kind="storyboard" data-shot="${s.id}">+ פריים</button>
         ${takesOf(s.id, 'storyboard').length > 1 ? `<button class="btn small ghost" data-action="nav-shot" data-kind="storyboard" data-shot="${s.id}">כל האופציות (${takesOf(s.id, 'storyboard').length})</button>` : ''}</div></div>`;
     }).join('')}</div>${S.focusShot?.kind === 'storyboard' ? takesBlock(p.shots.find((x) => x.id === S.focusShot.shot), 'storyboard') : ''}`;
   },
 
+  edit() { return editView(); },
   stills() { return productionView('still'); },
   video() { return productionView('video'); },
 };
@@ -458,16 +470,163 @@ function takesBlock(s, kind) {
   const open = S.showDrafts[key] ?? !sel;
   const cost = takes.reduce((a, t) => a + takeCost(t), 0);
   const hint = kind === 'video' ? takesOf(s.id, 'still').find((t) => t.selected) : null;
-  return `<div class="shot-block"><div class="shot-head"><span class="id">${s.id}</span><span class="desc">${esc(s.desc)} ${s.size ? '· ' + esc(s.size) : ''} ${s.move ? '· ' + esc(s.move) : ''}</span>
+  return `<div class="shot-block" data-drop-shot="${s.id}" data-drop-kind="${kind}"><div class="shot-head"><span class="id">${s.id}</span><span class="desc">${esc(s.desc)} ${s.size ? '· ' + esc(s.size) : ''} ${s.move ? '· ' + esc(s.move) : ''}</span>
     <span class="pill ${sel ? 'selected' : takes.length ? 'wip' : ''}">${sel ? 'נבחר <span dir="ltr">' + esc(sel.id) + '</span>' : takes.length ? takes.length + ' טייקים' : 'אין טייקים'}</span>
     ${cost ? `<span class="muted">${ils(cost)}</span>` : ''}
-    <button class="btn small primary" data-action="add-takes" data-kind="${kind}" data-shot="${s.id}">+ טייקים</button></div>
+    <button class="btn small primary" data-action="add-takes" data-kind="${kind}" data-shot="${s.id}">+ טייקים</button><span class="muted" style="font-size:12px">או לגרור קבצים לכאן</span></div>
     ${hint ? `<div class="muted" style="font-size:13px;margin-bottom:8px">Still נבחר שישמש כ-reference: ${esc(hint.id)}</div>` : ''}
     ${sel ? `<div class="grid big">${thumb(sel)}</div>` : ''}
     ${drafts.length ? `<div class="drafts-toggle" data-action="toggle-drafts" data-key="${key}">${open ? '▾' : '▸'} דרפטים (${drafts.length})</div>
       ${open ? `<div class="grid">${drafts.map((t) => thumb(t)).join('')}</div>` : ''}` : ''}
   </div>`;
 }
+
+const ACTIONS_EXTRA = {};
+/* ---------------- edit timeline (step 4) ---------------- */
+const STILL_DUR = 3;
+const PX_PER_SEC = 36;
+S.ed = { sel: -1, playing: false, timer: null, cur: -1 };
+const clipTake = (c) => S.project.takes.find((t) => t.id === c.take);
+const clipIn = (c) => Number(c.in) || 0;
+const clipOut = (c) => (c.out != null && c.out !== '' ? Number(c.out) : (c.full ?? STILL_DUR));
+const clipDur = (c) => Math.max(0.1, clipOut(c) - clipIn(c));
+const fmtT = (sec) => { const m = Math.floor(sec / 60); const s2 = sec - m * 60; return `${m}:${s2.toFixed(1).padStart(4, '0')}`; };
+
+async function probeDuration(path) {
+  if (!isVideo(path)) return STILL_DUR;
+  const u = await S.store.url(path);
+  return new Promise((res) => {
+    const v = document.createElement('video'); v.preload = 'metadata'; v.muted = true;
+    v.onloadedmetadata = () => res(isFinite(v.duration) && v.duration > 0 ? v.duration : STILL_DUR);
+    v.onerror = () => res(STILL_DUR); setTimeout(() => res(STILL_DUR), 4000); v.src = u;
+  });
+}
+
+async function buildTimeline() {
+  const p = S.project; const clips = [];
+  for (const sh of p.shots) {
+    const pick = takesOf(sh.id, 'video').find((t) => t.selected) || takesOf(sh.id, 'still').find((t) => t.selected);
+    if (pick) clips.push({ take: pick.id, in: 0, out: null, full: await probeDuration(pick.file) });
+  }
+  p.timeline = clips; S.ed.sel = -1; await save(); render();
+  const missing = p.shots.length - clips.length;
+  toast(`נבנה רצף של ${clips.length} שוטים${missing ? `. ל-${missing} שוטים אין עדיין טייק נבחר` : ''}`);
+}
+
+function editView() {
+  const p = S.project; const tl = p.timeline || [];
+  const total = tl.reduce((a, c) => a + clipDur(c), 0);
+  const sel = tl[S.ed.sel];
+  const selT = sel && clipTake(sel);
+  return `<div class="toolbar">
+      <button class="btn ${tl.length ? '' : 'primary'}" data-action="ed-build">${tl.length ? 'בנייה מחדש מהשוטים הנבחרים' : 'בניית רצף מהשוטים הנבחרים'}</button>
+      ${tl.length ? `<button class="btn primary" data-action="ed-play">${S.ed.playing ? '■ עצירה' : '▶ ניגון הרצף'}</button>
+      <button class="btn" data-action="ed-export">ייצוא לתיקיית העריכה</button>` : ''}
+      <span class="spacer"></span>${tl.length ? `<span class="muted">${tl.length} קליפים · אורך כולל <b style="color:var(--text)">${fmtT(total)}</b></span>` : ''}</div>
+    ${tl.length ? `<div class="ed-preview"><video id="ed-video" playsinline></video><img id="ed-img" alt="" class="hidden"><div id="ed-label" class="ed-label"></div></div>
+      <div class="ed-strip" id="ed-strip">${tl.map((c, i) => {
+        const t = clipTake(c); if (!t) return '';
+        const w = Math.max(90, clipDur(c) * PX_PER_SEC);
+        return `<div class="ed-clip ${i === S.ed.sel ? 'sel' : ''} ${i === S.ed.cur ? 'cur' : ''}" draggable="true" data-ed="${i}" style="width:${w}px">
+          ${isVideo(t.file) ? `<video data-src="${esc(t.file)}" muted preload="metadata"></video>` : `<img data-src="${esc(t.file)}" alt="">`}
+          <span class="ed-id">${esc(t.shot)}</span><span class="ed-dur">${clipDur(c).toFixed(1)} ש׳${isVideo(t.file) ? '' : ' · still'}</span></div>`;
+      }).join('')}</div>
+      <p class="muted" style="font-size:13px">גוררים קליפ כדי לשנות סדר. לחיצה על קליפ פותחת חיתוך.</p>
+      ${sel && selT ? `<div class="card ed-panel"><h3><span dir="ltr">${esc(selT.id)}</span></h3>
+        <div class="sub">${esc((p.shots.find((x) => x.id === selT.shot) || {}).desc || '')}</div>
+        <div class="row2" style="max-width:420px">
+          <div class="field"><label>נקודת כניסה (שניות)</label><input type="number" step="0.1" min="0" data-ed-field="in" value="${clipIn(sel)}"></div>
+          <div class="field"><label>נקודת יציאה (שניות)${isVideo(selT.file) ? ` · מתוך ${(sel.full ?? 0).toFixed(1)}` : ''}</label><input type="number" step="0.1" min="0.1" data-ed-field="out" value="${clipOut(sel)}"></div>
+        </div>
+        <div class="toolbar"><button class="btn small" data-action="ed-move" data-dir="-1">→ מוקדם יותר</button><button class="btn small" data-action="ed-move" data-dir="1">מאוחר יותר ←</button>
+          <button class="btn small" data-action="ed-play-one">▶ ניגון הקליפ</button><button class="btn small ghost" data-action="ed-remove">הסרה מהרצף</button></div></div>` : ''}`
+    : `<div class="empty">הטיימליין נבנה מהטייקים שנבחרו: וידאו נבחר לכל שוט, ואם אין, ה-still הנבחר (${STILL_DUR} שניות).<br>
+        <button class="btn primary" data-action="ed-build">בניית רצף מהשוטים הנבחרים</button></div>`}`;
+}
+
+function edStop() {
+  S.ed.playing = false; S.ed.cur = -1; clearTimeout(S.ed.timer);
+  const v = $('#ed-video'); if (v) { v.pause(); v.ontimeupdate = null; v.onended = null; }
+  document.querySelectorAll('.ed-clip.cur').forEach((el) => el.classList.remove('cur'));
+  const b = document.querySelector('[data-action="ed-play"]'); if (b) b.textContent = '▶ ניגון הרצף';
+}
+
+async function edShow(i, play, onlyOne) {
+  const tl = S.project.timeline; const c = tl[i];
+  if (!c) { edStop(); return; }
+  S.ed.cur = play ? i : -1;
+  document.querySelectorAll('.ed-clip').forEach((el) => el.classList.toggle('cur', play && Number(el.dataset.ed) === i));
+  const t = clipTake(c); const u = await S.store.url(t.file);
+  const v = $('#ed-video'); const img = $('#ed-img'); if (!v) return;
+  $('#ed-label').textContent = `${i + 1}/${tl.length} · ${t.id}`;
+  const next = () => { if (!S.ed.playing) return; if (onlyOne) edStop(); else edShow(i + 1, true); };
+  if (isVideo(t.file)) {
+    img.classList.add('hidden'); v.classList.remove('hidden');
+    if (v.src !== u) v.src = u;
+    const start = () => { v.currentTime = clipIn(c); if (play) v.play().catch(() => {}); };
+    if (v.readyState >= 1) start(); else v.onloadedmetadata = start;
+    v.ontimeupdate = () => { if (S.ed.playing && v.currentTime >= clipOut(c) - 0.05) { v.pause(); v.ontimeupdate = null; next(); } };
+    v.onended = () => next();
+  } else {
+    v.pause(); v.classList.add('hidden'); img.classList.remove('hidden'); img.src = u;
+    if (play) S.ed.timer = setTimeout(next, clipDur(c) * 1000);
+  }
+}
+
+async function edExport() {
+  const p = S.project; const st = S.store;
+  for (const f of await st.list('09_edit/sequence')) await st.remove(`09_edit/sequence/${f}`);
+  const rows = [['order', 'take', 'shot', 'file', 'in_sec', 'out_sec', 'duration_sec']];
+  for (const [i, c] of p.timeline.entries()) {
+    const t = clipTake(c); if (!t) continue;
+    const name = `${pad((i + 1) * 10, 3)}_${t.file.split('/').pop()}`;
+    await st.copy(t.file, `09_edit/sequence/${name}`);
+    rows.push([i + 1, t.id, t.shot, name, clipIn(c).toFixed(2), clipOut(c).toFixed(2), clipDur(c).toFixed(2)]);
+  }
+  await st.write('09_edit/timeline.csv', '﻿' + rows.map((r) => r.join(',')).join('\n'));
+  await save();
+  toast(`יוצאו ${rows.length - 1} קליפים לתיקייה 09_edit/sequence, לפי הסדר, עם timeline.csv`);
+}
+
+Object.assign(ACTIONS_EXTRA, {
+  'ed-build'() {
+    if (!(S.project.timeline || []).length) { buildTimeline(); return; }
+    const box = modal(`<h2>לבנות את הרצף מחדש?</h2><p class="muted">הסדר והחיתוכים הנוכחיים יוחלפו ברצף חדש מהטייקים הנבחרים.</p>
+      <div class="actions"><button class="btn primary" data-m="ok">בנייה מחדש</button><button class="btn" data-m="cancel">ביטול</button></div>`);
+    box.onclick = (e) => { const m = e.target.dataset.m; if (!m) return; closeModal(); if (m === 'ok') buildTimeline(); };
+  },
+  'ed-play'() { if (S.ed.playing) { edStop(); return; } S.ed.playing = true; const b = document.querySelector('[data-action="ed-play"]'); if (b) b.textContent = '■ עצירה'; edShow(S.ed.sel >= 0 ? S.ed.sel : 0, true); },
+  'ed-play-one'() { edStop(); S.ed.playing = true; edShow(S.ed.sel, true, true); },
+  'ed-select'(d) { edStop(); S.ed.sel = Number(d.ed); render(); edShow(S.ed.sel, false); },
+  async 'ed-move'(d) {
+    const tl = S.project.timeline; const i = S.ed.sel; const j = i + Number(d.dir);
+    if (j < 0 || j >= tl.length) return; [tl[i], tl[j]] = [tl[j], tl[i]]; S.ed.sel = j; await save(); render();
+  },
+  async 'ed-remove'() { S.project.timeline.splice(S.ed.sel, 1); S.ed.sel = -1; edStop(); await save(); render(); },
+  'ed-export'() { edExport(); },
+});
+
+document.addEventListener('click', (e) => {
+  const clip = e.target.closest('.ed-clip'); if (clip) ACTIONS['ed-select']({ ed: clip.dataset.ed });
+});
+document.addEventListener('dragstart', (e) => { const c = e.target.closest('.ed-clip'); if (c) { S.ed.drag = Number(c.dataset.ed); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.dataset.ed); } });
+document.addEventListener('dragover', (e) => { const c = e.target.closest('.ed-clip'); if (c && S.ed.drag != null) { e.preventDefault(); c.classList.add('drop-hover'); } });
+document.addEventListener('dragleave', (e) => { const c = e.target.closest('.ed-clip'); if (c && !c.contains(e.relatedTarget)) c.classList.remove('drop-hover'); });
+document.addEventListener('drop', async (e) => {
+  const c = e.target.closest('.ed-clip'); if (!c || S.ed.drag == null) return;
+  e.preventDefault(); const tl = S.project.timeline; const from = S.ed.drag; const to = Number(c.dataset.ed); S.ed.drag = null;
+  if (from === to) return; const [m] = tl.splice(from, 1); tl.splice(to, 0, m); S.ed.sel = to; await save(); render();
+});
+document.addEventListener('dragend', () => (S.ed.drag = null));
+document.addEventListener('change', async (e) => {
+  const f = e.target.dataset?.edField; if (!f) return;
+  const c = S.project.timeline[S.ed.sel]; if (!c) return;
+  let val = Math.max(0, Number(e.target.value) || 0);
+  if (c.full != null && isVideo(clipTake(c).file)) val = Math.min(val, c.full);
+  if (f === 'in' && val >= clipOut(c)) val = Math.max(0, clipOut(c) - 0.1);
+  if (f === 'out' && val <= clipIn(c)) val = clipIn(c) + 0.1;
+  c[f] = val; await save(); render(); edShow(S.ed.sel, false);
+});
 
 /* ---------------- actions ---------------- */
 async function pickFiles(accept, multiple = true) {
@@ -478,7 +637,7 @@ async function pickFiles(accept, multiple = true) {
 }
 
 const ACTIONS = {
-  nav(d) { S.section = d.id; S.focusShot = null; render(); $('#view').scrollTop = 0; },
+  nav(d) { edStop(); S.section = d.id; S.focusShot = null; render(); $('#view').scrollTop = 0; },
   'nav-shot'(d) { S.focusShot = { shot: d.shot, kind: d.kind }; render(); setTimeout(() => $('#view').scrollTo({ top: $('#view').scrollHeight, behavior: 'smooth' }), 50); },
   'open-folder'() { openFolder(); },
   'new-project'() { openFolder(); },
@@ -575,22 +734,26 @@ const ACTIONS = {
 
   async 'del-ref'(d) { S.project.references.splice(Number(d.i), 1); await save(); render(); },
 
-  'add-takes'(d) {
+  'add-takes'(d, e, dropped) {
     const p = S.project; const isVid = d.kind === 'video';
+    const last = (() => { try { return JSON.parse(localStorage.getItem('be-last-take') || '{}'); } catch { return {}; } })();
+    const models = [...new Set(p.takes.map((t) => t.model).filter(Boolean))];
     const label = { storyboard: 'פריימים לסטוריבורד', still: 'טייקים של תמונה', video: 'טייקים של וידאו' }[d.kind];
     const box = modal(`<h2>${label} · <span style="direction:ltr;display:inline-block">${d.shot}</span></h2>
-      <div class="field"><label>קבצים (אפשר כמה בבת אחת)</label><input name="files" type="file" multiple accept="${isVid ? 'video/*' : 'image/*'}"></div>
-      <div class="field"><label>מקור</label><select name="source"><option value="ai">ג'ינרוט AI (נספר במונה ובעלות)</option><option value="upload">חומר שלי (לא נספר)</option></select></div>
-      <div class="row2"><div class="field"><label>כלי</label><select name="tool">${TOOLS.map((t) => `<option>${t}</option>`).join('')}</select></div>
-      <div class="field"><label>מודל</label><input name="model" placeholder="למשל Soul, Kling, Veo"></div></div>
-      <div class="field"><label>קרדיטים לכל טייק</label><input name="credits" type="number" step="0.1" value="0"></div>
+      ${dropped ? `<p>${dropped.length} קבצים נגררו: <span class="muted" style="direction:ltr;display:inline-block">${dropped.slice(0, 3).map((f) => esc(f.name)).join(', ')}${dropped.length > 3 ? '…' : ''}</span></p>`
+        : `<div class="field"><label>קבצים (אפשר כמה בבת אחת)</label><input name="files" type="file" multiple accept="${isVid ? 'video/*' : 'image/*'}"></div>`}
+      <div class="field"><label>מקור</label><select name="source"><option value="ai">ג'ינרוט AI (נספר במונה ובעלות)</option><option value="upload" ${last.source === 'upload' ? 'selected' : ''}>חומר שלי (לא נספר)</option></select></div>
+      <div class="row2"><div class="field"><label>כלי</label><select name="tool">${TOOLS.map((t) => `<option ${t === (last.tool || 'Higgsfield') ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div class="field"><label>מודל</label><input name="model" list="model-list" value="${esc(last.model || '')}" placeholder="שם המודל"><datalist id="model-list">${models.map((m) => `<option value="${esc(m)}">`).join('')}</datalist></div></div>
+      <div class="field"><label>קרדיטים לכל טייק</label><input name="credits" type="number" step="0.1" value="${esc(last.credits ?? 0)}"></div>
       <div class="field"><label>פרומפט</label><textarea name="prompt" dir="auto"></textarea></div>
       <p class="muted" style="font-size:13px">הקבצים יועתקו לתיקיית הדרפטים של השוט. ג'ינרוט AI יקבל שם קבוע עם המונה, למשל ${pad(p.counter + 1, 4)}_${d.shot}_TK${pad(takesOf(d.shot, d.kind).filter((t) => t.source !== 'upload').length + 1)}. חומר שלך לא נספר ומקבל שם זמני UP_.</p>
       <div class="actions"><button class="btn primary" data-m="save">הוספה</button><button class="btn" data-m="cancel">ביטול</button></div>`);
     box.onclick = async (e) => {
       const m = e.target.dataset.m; if (!m) return;
       if (m === 'save') {
-        const v = formValues(box); const files = [...(v.files || [])];
+        const v = formValues(box); const files = dropped || [...(v.files || [])];
+        try { localStorage.setItem('be-last-take', JSON.stringify({ tool: v.tool, model: v.model, credits: v.credits, source: v.source })); } catch {}
         if (!files.length) { toast('לא נבחרו קבצים'); return; }
         e.target.disabled = true; e.target.textContent = 'מעתיק...';
         for (const f of files) await addTake(f, { shot: d.shot, kind: d.kind, source: v.source, tool: v.tool, model: v.model, credits: v.credits, prompt: v.prompt });
@@ -600,6 +763,8 @@ const ACTIONS = {
     };
   },
 };
+
+Object.assign(ACTIONS, ACTIONS_EXTRA);
 
 async function setScript(text) {
   const p = S.project; p.script.text = text; p.script.scenes = parseScript(text);
@@ -619,6 +784,20 @@ document.addEventListener('change', async (e) => {
   shot[f] = f === 'characters' ? inp.value.split(',').map((x) => x.trim()).filter(Boolean) : inp.value;
   if (f === 'characters') for (const name of shot.characters) if (!S.project.characters.find((c) => c.name === name)) S.project.characters.push({ name, desc: '', refs: [], main: '' });
   await save(); renderCost();
+});
+
+document.addEventListener('dragover', (e) => {
+  const t = e.target.closest('[data-drop-shot]'); if (!t || !e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault(); t.classList.add('drop-hover');
+});
+document.addEventListener('dragleave', (e) => { const t = e.target.closest('[data-drop-shot]'); if (t && !t.contains(e.relatedTarget)) t.classList.remove('drop-hover'); });
+document.addEventListener('drop', (e) => {
+  const t = e.target.closest('[data-drop-shot]'); if (!t) return;
+  e.preventDefault(); t.classList.remove('drop-hover');
+  const kind = t.dataset.dropKind;
+  const files = [...e.dataTransfer.files].filter((f) => (kind === 'video' ? /^video\//.test(f.type) || isVideo(f.name) : /^image\//.test(f.type)));
+  if (!files.length) { toast(kind === 'video' ? 'אפשר לגרור לכאן רק קבצי וידאו' : 'אפשר לגרור לכאן רק תמונות'); return; }
+  ACTIONS['add-takes']({ shot: t.dataset.dropShot, kind }, e, files);
 });
 
 document.addEventListener('mouseover', (e) => { const v = e.target.closest('.thumb video'); if (v) v.play().catch(() => {}); });
