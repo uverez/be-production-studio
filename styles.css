@@ -122,3 +122,5 @@ td input:hover,td input:focus,td select:hover{border-color:var(--line);backgroun
 .ed-clip .ed-id{position:absolute;top:4px;right:6px;font-size:11px;font-family:monospace;background:rgba(0,0,0,.7);padding:1px 5px;border-radius:3px;direction:ltr}
 .ed-clip .ed-dur{position:absolute;bottom:4px;right:6px;font-size:11px;background:rgba(0,0,0,.7);padding:1px 5px;border-radius:3px}
 .ed-panel{margin-top:12px}
+
+.btn:disabled{opacity:.4;cursor:default}

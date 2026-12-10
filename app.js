@@ -5,6 +5,7 @@
 
 const SECTIONS = [
   { id: 'overview',   label: 'סקירה' },
+  { id: 'inbox',      label: 'נכנסים' },
   { id: 'script',     label: 'תסריט' },
   { id: 'shotlist',   label: 'שוטינג' },
   { id: 'locations',  label: 'לוקיישנים' },
@@ -16,7 +17,7 @@ const SECTIONS = [
   { id: 'edit',       label: 'עריכה' },
 ];
 
-const DIRS = ['01_script', '02_budget', '03_shotlist', '04_locations', '05_characters',
+const DIRS = ['00_inbox', '01_script', '02_budget', '03_shotlist', '04_locations', '05_characters',
   '06_references', '07_storyboard', '08_production', '09_edit', '10_final'];
 
 const TOOLS = ['Higgsfield', 'ElevenLabs', 'Magnific', 'אחר'];
@@ -51,6 +52,7 @@ class FsStore {
   async exists(path) { try { await this.fileHandle(path, false); return true; } catch { return false; } }
   async fileHandle(path, create) { const [d, f] = this.split('/' + path); return (await this.dir(d, create)).getFileHandle(f, { create }); }
   async readText(path) { return (await (await this.fileHandle(path, false)).getFile()).text(); }
+  async file(path) { return (await this.fileHandle(path, false)).getFile(); }
   async write(path, data) {
     const w = await (await this.fileHandle(path, true)).createWritable();
     await w.write(data); await w.close(); this.urls.delete(path);
@@ -71,6 +73,7 @@ class MemStore {
   async dir() {}
   async exists(p) { return this.files.has(p); }
   async readText(p) { const b = this.files.get(p); if (!b) throw new Error('missing'); return b.text(); }
+  async file(p) { const b = this.files.get(p); return new File([b], p.split('/').pop(), { type: b.type }); }
   async write(p, data) { this.files.set(p, data instanceof Blob ? data : new Blob([data])); this.urls.delete(p); }
   async copy(a, b) { this.files.set(b, this.files.get(a)); this.urls.delete(b); }
   async remove(p) { this.files.delete(p); this.urls.delete(p); }
@@ -188,7 +191,7 @@ async function openFolder(handle) {
     if ((await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') return;
     const store = new FsStore(handle);
     let project;
-    if (await store.exists('project.json')) project = JSON.parse(await store.readText('project.json'));
+    if (await store.exists('project.json')) { project = JSON.parse(await store.readText('project.json')); await store.dir('00_inbox'); }
     else {
       const name = prompt('בתיקייה הזאת אין עדיין הפקה. שם להפקה החדשה:', handle.name);
       if (!name) return;
@@ -197,6 +200,7 @@ async function openFolder(handle) {
     }
     project.timeline = project.timeline || [];
     S.store = store; S.project = project;
+    await refreshInbox();
     await save(); await idb.set('lastFolder', handle);
     S.section = 'overview'; render();
     toast(`נפתחה ההפקה "${project.name}"`);
@@ -283,6 +287,11 @@ async function loadDemo() {
   p.timeline = p.shots.map((sh) => takesOf(sh.id, 'video').find((t) => t.selected) || takesOf(sh.id, 'still').find((t) => t.selected))
     .filter(Boolean).map((t) => ({ take: t.id, in: 0, out: null, full: STILL_DUR }));
   for (const c of p.timeline) c.full = await probeDuration(clipTake(c).file);
+  for (const [i, sh] of ['S01_SH02', 'S03_SH01'].entries()) {
+    const f = demoImage(`higgsfield_download_${i + 1}`, 300 + i * 40); await store.write(`00_inbox/hf_${sh}_${i + 1}.svg`, f);
+  }
+  p.shots[1].lastPrompt = { still: 'hands on a keyboard, extreme close-up, blue screen light, cinematic, 35mm' };
+  await refreshInbox();
   S.section = new URLSearchParams(location.search).get('section') || 'overview'; render();
   toast('נטען פרויקט דמו. שינויים לא נשמרים לדיסק.');
 }
@@ -301,7 +310,7 @@ function render() {
   const counts = p ? {
     script: p.script.scenes.length, shotlist: p.shots.length, locations: p.locations.length, characters: p.characters.length,
     references: p.references.length, storyboard: p.takes.filter((t) => t.kind === 'storyboard').length,
-    stills: p.takes.filter((t) => t.kind === 'still').length, video: p.takes.filter((t) => t.kind === 'video').length, edit: (p.timeline || []).length,
+    stills: p.takes.filter((t) => t.kind === 'still').length, video: p.takes.filter((t) => t.kind === 'video').length, edit: (p.timeline || []).length, inbox: (S.inboxFiles || []).length || '',
   } : {};
   $('#nav').innerHTML = SECTIONS.map((s) => `<button class="${S.section === s.id ? 'active' : ''}" data-action="nav" data-id="${s.id}" ${p ? '' : 'disabled'}>
     <span>${s.label}</span><span class="count">${counts[s.id] ?? ''}</span></button>`).join('');
@@ -432,6 +441,7 @@ const VIEWS = {
   },
 
   edit() { return editView(); },
+  inbox() { return inboxView(); },
   stills() { return productionView('still'); },
   video() { return productionView('video'); },
 };
@@ -473,6 +483,7 @@ function takesBlock(s, kind) {
   return `<div class="shot-block" data-drop-shot="${s.id}" data-drop-kind="${kind}"><div class="shot-head"><span class="id">${s.id}</span><span class="desc">${esc(s.desc)} ${s.size ? '· ' + esc(s.size) : ''} ${s.move ? '· ' + esc(s.move) : ''}</span>
     <span class="pill ${sel ? 'selected' : takes.length ? 'wip' : ''}">${sel ? 'נבחר <span dir="ltr">' + esc(sel.id) + '</span>' : takes.length ? takes.length + ' טייקים' : 'אין טייקים'}</span>
     ${cost ? `<span class="muted">${ils(cost)}</span>` : ''}
+    <button class="btn small" data-action="hf-prompt" data-kind="${kind}" data-shot="${s.id}">פרומפט ל-Higgsfield</button>
     <button class="btn small primary" data-action="add-takes" data-kind="${kind}" data-shot="${s.id}">+ טייקים</button><span class="muted" style="font-size:12px">או לגרור קבצים לכאן</span></div>
     ${hint ? `<div class="muted" style="font-size:13px;margin-bottom:8px">Still נבחר שישמש כ-reference: ${esc(hint.id)}</div>` : ''}
     ${sel ? `<div class="grid big">${thumb(sel)}</div>` : ''}
@@ -482,6 +493,97 @@ function takesBlock(s, kind) {
 }
 
 const ACTIONS_EXTRA = {};
+/* ---------------- Higgsfield flow (step 3): prompt builder + inbox ---------------- */
+const HF_URL = 'https://higgsfield.ai';
+S.inboxFiles = []; S.inboxSel = new Set();
+
+async function refreshInbox() {
+  if (!S.store) return;
+  const names = (await S.store.list('00_inbox')).filter((n) => /\.(png|jpe?g|webp|gif|svg|mp4|mov|webm|m4v)$/i.test(n)).sort();
+  S.inboxFiles = names.map((n) => `00_inbox/${n}`);
+  for (const p of [...S.inboxSel]) if (!S.inboxFiles.includes(p)) S.inboxSel.delete(p);
+}
+
+function buildPrompt(shot, kind) {
+  const p = S.project; const sc = sceneOf(shot.id) || {};
+  const chars = (shot.characters || []).map((n) => p.characters.find((c) => c.name === n)).filter(Boolean);
+  const loc = p.locations.find((l) => l.name === sc.location);
+  const parts = [
+    shot.desc,
+    [shot.size && `${shot.size} shot`, shot.move && shot.move].filter(Boolean).join(', '),
+    sc.heading && `Location: ${sc.heading}${loc?.desc ? ' (' + loc.desc + ')' : ''}`,
+    chars.length && `Characters: ${chars.map((c) => c.name + (c.desc ? ' (' + c.desc + ')' : '')).join('; ')}`,
+    kind === 'storyboard' ? 'Storyboard sketch, rough pencil, black and white' : kind === 'video' ? 'Cinematic camera movement, natural motion' : 'Cinematic still, film look',
+  ].filter(Boolean);
+  return parts.join('. ');
+}
+
+function inboxView() {
+  const p = S.project; const files = S.inboxFiles;
+  const opts = p.shots.map((s) => `<option value="${s.id}" ${S.inboxShot === s.id ? 'selected' : ''}>${s.id} · ${esc(s.desc).slice(0, 40)}</option>`).join('');
+  return `<div class="card" style="font-size:14px">מורידים מ-Higgsfield לתיקייה <b dir="ltr">00_inbox</b> שבתוך תיקיית ההפקה. הקבצים מופיעים כאן, ומשם משייכים אותם לשוט. הרשימה מתרעננת כשחוזרים לחלון.</div>
+    <div class="toolbar"><button class="btn" data-action="inbox-refresh">רענון</button>
+      ${files.length ? `<button class="btn small ghost" data-action="inbox-all">${S.inboxSel.size === files.length ? 'ניקוי בחירה' : 'בחירת הכול'}</button>
+      <span class="spacer"></span><span class="muted">${S.inboxSel.size} נבחרו</span>
+      <select id="inbox-shot" class="btn">${opts}</select>
+      <select id="inbox-kind" class="btn"><option value="auto">תמונה ל-stills / וידאו ל-video</option><option value="storyboard" ${S.inboxKind === 'storyboard' ? 'selected' : ''}>לסטוריבורד</option></select>
+      <button class="btn primary" data-action="inbox-assign" ${S.inboxSel.size ? '' : 'disabled'}>שיוך לשוט</button>` : ''}</div>
+    ${files.length ? `<div class="grid">${files.map((f) => `<div class="thumb ${S.inboxSel.has(f) ? 'selected' : ''}" data-action="inbox-toggle" data-file="${esc(f)}" style="cursor:pointer">
+        ${isVideo(f) ? `<video data-src="${esc(f)}" muted preload="metadata"></video><span class="play">▶</span>` : `<img data-src="${esc(f)}" alt="">`}
+        <span class="tag">${esc(f.split('/').pop())}</span><span class="pick">${S.inboxSel.has(f) ? '✓' : ''}</span></div>`).join('')}</div>`
+      : `<div class="empty">תיבת הנכנסים ריקה.<br><span style="font-size:13px">ב-Higgsfield, הורד את התוצאות לתיקייה 00_inbox של ההפקה.</span></div>`}`;
+}
+
+Object.assign(ACTIONS_EXTRA, {
+  'hf-prompt'(d) {
+    const shot = S.project.shots.find((x) => x.id === d.shot);
+    const prev = (shot.lastPrompt || {})[d.kind];
+    const box = modal(`<h2>פרומפט ל-Higgsfield · <span dir="ltr">${d.shot}</span></h2>
+      <p class="muted" style="font-size:13px">נבנה מתיאור השוט, הלוקיישן והדמויות. אפשר לערוך. הפרומפט יישמר ויופיע אוטומטית כשתשייך את התוצאות לשוט.</p>
+      <div class="field"><textarea name="prompt" dir="auto" style="min-height:140px">${esc(prev || buildPrompt(shot, d.kind))}</textarea></div>
+      ${prev ? '<button class="btn small ghost" data-m="rebuild">בנייה מחדש מהשוט</button>' : ''}
+      <p class="muted" style="font-size:13px">אחרי הג'ינרוט, להוריד את הקבצים לתיקייה <span dir="ltr">00_inbox</span> של ההפקה.</p>
+      <div class="actions"><a class="btn primary" data-m="go" href="${HF_URL}" target="_blank" rel="noopener">העתקה ופתיחת Higgsfield</a><button class="btn" data-m="copy">העתקה בלבד</button><button class="btn" data-m="cancel">סגירה</button></div>`);
+    box.onclick = async (e) => {
+      const m = e.target.dataset.m; if (!m) return;
+      const ta = $('textarea', box);
+      if (m === 'rebuild') { ta.value = buildPrompt(shot, d.kind); return; }
+      if (m === 'go' || m === 'copy') {
+        shot.lastPrompt = { ...(shot.lastPrompt || {}), [d.kind]: ta.value };
+        try { await navigator.clipboard.writeText(ta.value); toast('הפרומפט הועתק'); } catch { toast('ההעתקה נחסמה. אפשר לסמן ולהעתיק ידנית'); }
+        await save();
+        if (m === 'copy') return;
+      }
+      closeModal();
+    };
+  },
+  async 'inbox-refresh'() { await refreshInbox(); render(); },
+  'inbox-toggle'(d) { S.inboxSel.has(d.file) ? S.inboxSel.delete(d.file) : S.inboxSel.add(d.file); render(); },
+  'inbox-all'() { if (S.inboxSel.size === S.inboxFiles.length) S.inboxSel.clear(); else S.inboxFiles.forEach((f) => S.inboxSel.add(f)); render(); },
+  async 'inbox-assign'() {
+    const shot = $('#inbox-shot').value; const mode = $('#inbox-kind').value;
+    const paths = [...S.inboxSel];
+    const groups = {};
+    for (const p of paths) { const k = mode === 'storyboard' ? 'storyboard' : isVideo(p) ? 'video' : 'still'; (groups[k] = groups[k] || []).push(p); }
+    const kinds = Object.keys(groups);
+    const next = async (i) => {
+      if (i >= kinds.length) return;
+      const k = kinds[i]; const files = [];
+      for (const p of groups[k]) files.push(await S.store.file(p));
+      ACTIONS['add-takes']({ shot, kind: k }, null, files, {
+        onDone: async () => {
+          for (const p of groups[k]) { await S.store.remove(p); S.inboxSel.delete(p); }
+          await refreshInbox(); setTimeout(() => next(i + 1), 50);
+        },
+      });
+    };
+    next(0);
+  },
+});
+
+document.addEventListener('change', (e) => { if (e.target.id === 'inbox-shot') S.inboxShot = e.target.value; if (e.target.id === 'inbox-kind') S.inboxKind = e.target.value; });
+window.addEventListener('focus', async () => { if (S.project && S.store) { const before = S.inboxFiles.length; await refreshInbox(); if (S.inboxFiles.length !== before) { render(); if (S.inboxFiles.length > before) toast(`${S.inboxFiles.length - before} קבצים חדשים בתיבת הנכנסים`); } } });
+
 /* ---------------- edit timeline (step 4) ---------------- */
 const STILL_DUR = 3;
 const PX_PER_SEC = 36;
@@ -734,7 +836,7 @@ const ACTIONS = {
 
   async 'del-ref'(d) { S.project.references.splice(Number(d.i), 1); await save(); render(); },
 
-  'add-takes'(d, e, dropped) {
+  'add-takes'(d, e, dropped, opts = {}) {
     const p = S.project; const isVid = d.kind === 'video';
     const last = (() => { try { return JSON.parse(localStorage.getItem('be-last-take') || '{}'); } catch { return {}; } })();
     const models = [...new Set(p.takes.map((t) => t.model).filter(Boolean))];
@@ -746,7 +848,7 @@ const ACTIONS = {
       <div class="row2"><div class="field"><label>כלי</label><select name="tool">${TOOLS.map((t) => `<option ${t === (last.tool || 'Higgsfield') ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
       <div class="field"><label>מודל</label><input name="model" list="model-list" value="${esc(last.model || '')}" placeholder="שם המודל"><datalist id="model-list">${models.map((m) => `<option value="${esc(m)}">`).join('')}</datalist></div></div>
       <div class="field"><label>קרדיטים לכל טייק</label><input name="credits" type="number" step="0.1" value="${esc(last.credits ?? 0)}"></div>
-      <div class="field"><label>פרומפט</label><textarea name="prompt" dir="auto"></textarea></div>
+      <div class="field"><label>פרומפט</label><textarea name="prompt" dir="auto">${esc(opts.prompt ?? ((p.shots.find((x) => x.id === d.shot) || {}).lastPrompt || {})[d.kind] ?? '')}</textarea></div>
       <p class="muted" style="font-size:13px">הקבצים יועתקו לתיקיית הדרפטים של השוט. ג'ינרוט AI יקבל שם קבוע עם המונה, למשל ${pad(p.counter + 1, 4)}_${d.shot}_TK${pad(takesOf(d.shot, d.kind).filter((t) => t.source !== 'upload').length + 1)}. חומר שלך לא נספר ומקבל שם זמני UP_.</p>
       <div class="actions"><button class="btn primary" data-m="save">הוספה</button><button class="btn" data-m="cancel">ביטול</button></div>`);
     box.onclick = async (e) => {
@@ -757,7 +859,7 @@ const ACTIONS = {
         if (!files.length) { toast('לא נבחרו קבצים'); return; }
         e.target.disabled = true; e.target.textContent = 'מעתיק...';
         for (const f of files) await addTake(f, { shot: d.shot, kind: d.kind, source: v.source, tool: v.tool, model: v.model, credits: v.credits, prompt: v.prompt });
-        await save(); toast(`נוספו ${files.length} טייקים ל-${d.shot}`);
+        await save(); if (opts.onDone) await opts.onDone(); toast(`נוספו ${files.length} טייקים ל-${d.shot}`);
       }
       closeModal(); render();
     };
