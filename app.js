@@ -1,0 +1,682 @@
+/* be-Production-studio — v0.1
+   One page app. Reads and writes a production folder on the user's computer
+   (File System Access API, Chrome/Edge). All project data lives in <folder>/project.json. */
+'use strict';
+
+const SECTIONS = [
+  { id: 'overview',   label: 'סקירה' },
+  { id: 'script',     label: 'תסריט' },
+  { id: 'shotlist',   label: 'שוטינג' },
+  { id: 'locations',  label: 'לוקיישנים' },
+  { id: 'characters', label: 'דמויות' },
+  { id: 'references', label: 'רפרנסים' },
+  { id: 'storyboard', label: 'סטוריבורד' },
+  { id: 'stills',     label: 'יצור שוטים' },
+  { id: 'video',      label: 'יצור וידאו' },
+];
+
+const DIRS = ['01_script', '02_budget', '03_shotlist', '04_locations', '05_characters',
+  '06_references', '07_storyboard', '08_production', '09_edit', '10_final'];
+
+const TOOLS = ['Higgsfield', 'ElevenLabs', 'Magnific', 'אחר'];
+const SHOT_STATUS = ['לא התחיל', 'בעבודה', 'נבחר', 'מאושר'];
+
+const S = { project: null, store: null, section: 'overview', showDrafts: {}, lb: null };
+
+/* ---------------- helpers ---------------- */
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = (n, w = 2) => String(n).padStart(w, '0');
+const today = () => new Date().toISOString().slice(0, 10);
+const extOf = (name) => (name.match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase();
+const isVideo = (p) => /\.(mp4|mov|webm|m4v)$/i.test(p);
+const safeName = (s) => String(s).trim().replace(/[\\/:*?"<>|.]+/g, ' ').replace(/\s+/g, '_');
+const ils = (v) => '₪' + (Math.round(v * 100) / 100).toLocaleString('he-IL');
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 2600);
+}
+
+/* ---------------- stores ---------------- */
+class FsStore {
+  constructor(root) { this.root = root; this.urls = new Map(); this.demo = false; }
+  async dir(path, create = true) {
+    let d = this.root;
+    for (const part of path.split('/').filter(Boolean)) d = await d.getDirectoryHandle(part, { create });
+    return d;
+  }
+  split(path) { const i = path.lastIndexOf('/'); return [path.slice(0, i), path.slice(i + 1)]; }
+  async exists(path) { try { await this.fileHandle(path, false); return true; } catch { return false; } }
+  async fileHandle(path, create) { const [d, f] = this.split('/' + path); return (await this.dir(d, create)).getFileHandle(f, { create }); }
+  async readText(path) { return (await (await this.fileHandle(path, false)).getFile()).text(); }
+  async write(path, data) {
+    const w = await (await this.fileHandle(path, true)).createWritable();
+    await w.write(data); await w.close(); this.urls.delete(path);
+  }
+  async copy(src, dst) { await this.write(dst, await (await this.fileHandle(src, false)).getFile()); }
+  async remove(path) { const [d, f] = this.split('/' + path); try { await (await this.dir(d, false)).removeEntry(f); } catch {} this.urls.delete(path); }
+  async list(path) { const out = []; try { for await (const [n, h] of (await this.dir(path, false)).entries()) if (h.kind === 'file') out.push(n); } catch {} return out; }
+  async url(path) {
+    if (!path) return '';
+    if (this.urls.has(path)) return this.urls.get(path);
+    try { const u = URL.createObjectURL(await (await this.fileHandle(path, false)).getFile()); this.urls.set(path, u); return u; }
+    catch { return ''; }
+  }
+}
+
+class MemStore {
+  constructor() { this.files = new Map(); this.urls = new Map(); this.demo = true; }
+  async dir() {}
+  async exists(p) { return this.files.has(p); }
+  async readText(p) { const b = this.files.get(p); if (!b) throw new Error('missing'); return b.text(); }
+  async write(p, data) { this.files.set(p, data instanceof Blob ? data : new Blob([data])); this.urls.delete(p); }
+  async copy(a, b) { this.files.set(b, this.files.get(a)); this.urls.delete(b); }
+  async remove(p) { this.files.delete(p); this.urls.delete(p); }
+  async list(path) { const pre = path.replace(/\/?$/, '/'); return [...this.files.keys()].filter((k) => k.startsWith(pre) && !k.slice(pre.length).includes('/')).map((k) => k.slice(pre.length)); }
+  async url(p) {
+    if (!p || !this.files.has(p)) return '';
+    if (!this.urls.has(p)) this.urls.set(p, URL.createObjectURL(this.files.get(p)));
+    return this.urls.get(p);
+  }
+}
+
+/* IndexedDB: remember the last opened folder */
+const idb = {
+  db() { return new Promise((res, rej) => { const r = indexedDB.open('be-studio', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  async get(k) { const db = await this.db(); return new Promise((res) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); }); },
+  async set(k, v) { const db = await this.db(); return new Promise((res) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; }); },
+};
+
+/* ---------------- project model ---------------- */
+function emptyProject(name) {
+  return {
+    app: 'be-Production-studio', version: 1, name, created: today(),
+    currency: 'ILS', budget: 0, creditPrice: { Higgsfield: 0, ElevenLabs: 0, Magnific: 0, 'אחר': 0 },
+    counter: 0,
+    script: { file: '', text: '', scenes: [] },
+    shots: [], locations: [], characters: [], references: [], takes: [],
+  };
+}
+
+async function save() {
+  const p = S.project; p.updated = new Date().toISOString();
+  const json = JSON.stringify(p, null, 2);
+  if (!S.store.demo && await S.store.exists('project.json')) await S.store.copy('project.json', 'project.bak.json');
+  await S.store.write('project.json', json);
+}
+
+function parseScript(text) {
+  const re = /^\s*(?:\d+[.)]?\s*)?(פנים\/חוץ|חוץ\/פנים|פנים|חוץ|INT\.?\/EXT|EXT\.?\/INT|INT|EXT|I\/E)[.\s]+(.+)$/i;
+  const scenes = []; let cur = null;
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(re);
+    if (m) {
+      const rest = m[2].trim();
+      const parts = rest.split(/\s+[-–—]\s+/);
+      cur = { id: 'S' + pad(scenes.length + 1), heading: line.trim(), intext: m[1], location: parts[0].trim(), time: parts.slice(1).join(' - '), text: '' };
+      scenes.push(cur);
+    } else if (cur) cur.text += line + '\n';
+  }
+  scenes.forEach((s) => (s.text = s.text.replace(/^\n+|\n+$/g, '')));
+  return scenes;
+}
+
+function syncLocationsFromScenes() {
+  const p = S.project;
+  for (const sc of p.script.scenes) {
+    if (!p.locations.find((l) => l.name === sc.location)) p.locations.push({ name: sc.location, refs: [], main: '' });
+  }
+}
+
+const takeCost = (t) => (Number(t.credits) || 0) * (Number(S.project.creditPrice[t.tool]) || 0);
+const takesOf = (shotId, kind) => S.project.takes.filter((t) => t.shot === shotId && t.kind === kind);
+const sceneOf = (shotId) => S.project.script.scenes.find((s) => s.id === shotId.split('_')[0]);
+
+function shotStatus(shot) {
+  const sel = S.project.takes.filter((t) => t.shot === shot.id && t.selected);
+  if (shot.status === 'מאושר') return 'מאושר';
+  if (sel.some((t) => t.kind !== 'storyboard')) return 'נבחר';
+  if (S.project.takes.some((t) => t.shot === shot.id)) return 'בעבודה';
+  return shot.status || 'לא התחיל';
+}
+
+function takePaths(shotId, kind) {
+  if (kind === 'storyboard') return { drafts: `07_storyboard/${shotId}/drafts`, selected: `07_storyboard/${shotId}/selected` };
+  const k = kind === 'still' ? 'stills' : 'video';
+  return { drafts: `08_production/${shotId}/${k}/drafts`, selected: `08_production/${shotId}/${k}/selected` };
+}
+
+async function addTake(file, { shot, kind, tool, model, credits, prompt, refs, source = 'ai' }) {
+  const p = S.project;
+  // AI generations (stills, video, storyboard) get the global counter. User uploads don't count
+  // and get a temporary name (final naming rule for uploads not decided yet).
+  const own = source === 'upload';
+  const tk = takesOf(shot, kind).filter((t) => (t.source === 'upload') === own).length + 1;
+  let id;
+  if (own) id = `UP_${kind === 'storyboard' ? 'SB_' : ''}${shot}_${pad(tk)}`;
+  else { p.counter += 1; id = `${pad(p.counter, 4)}_${shot}_TK${pad(tk)}`; }
+  const name = id + (extOf(file.name) || (kind === 'video' ? '.mp4' : '.png'));
+  const path = `${takePaths(shot, kind).drafts}/${name}`;
+  await S.store.write(path, file);
+  const take = { id, shot, kind, source: own ? 'upload' : 'ai', file: path, tool: own ? '' : tool, model: own ? '' : model, credits: own ? 0 : Number(credits) || 0, prompt: prompt || '', refs: refs || [], date: today(), selected: false, notes: '' };
+  p.takes.push(take);
+  return take;
+}
+
+async function selectTake(id) {
+  const p = S.project; const t = p.takes.find((x) => x.id === id); if (!t) return;
+  const siblings = takesOf(t.shot, t.kind);
+  const { selected } = takePaths(t.shot, t.kind);
+  for (const f of await S.store.list(selected)) await S.store.remove(`${selected}/${f}`);
+  const wasSelected = t.selected;
+  siblings.forEach((s) => (s.selected = false));
+  if (!wasSelected) {
+    t.selected = true;
+    await S.store.copy(t.file, `${selected}/${t.file.split('/').pop()}`);
+  }
+  await save(); render();
+  toast(wasSelected ? 'הבחירה בוטלה' : `${t.id} נבחר וממשיך הלאה`);
+}
+
+/* ---------------- opening projects ---------------- */
+async function openFolder(handle) {
+  if (!window.showDirectoryPicker && !handle) { toast('הדפדפן לא תומך בגישה לתיקיות. צריך Chrome או Edge.'); return; }
+  try {
+    handle = handle || await window.showDirectoryPicker({ mode: 'readwrite' });
+    if ((await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') return;
+    const store = new FsStore(handle);
+    let project;
+    if (await store.exists('project.json')) project = JSON.parse(await store.readText('project.json'));
+    else {
+      const name = prompt('בתיקייה הזאת אין עדיין הפקה. שם להפקה החדשה:', handle.name);
+      if (!name) return;
+      project = emptyProject(name);
+      for (const d of DIRS) await store.dir(d);
+    }
+    S.store = store; S.project = project;
+    await save(); await idb.set('lastFolder', handle);
+    S.section = 'overview'; render();
+    toast(`נפתחה ההפקה "${project.name}"`);
+  } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast('לא הצלחתי לפתוח את התיקייה'); } }
+}
+
+async function tryReopenLast() {
+  const h = await idb.get('lastFolder').catch(() => null);
+  if (!h) return false;
+  const box = modal(`<h2>להמשיך מאיפה שעצרת?</h2><p class="muted">התיקייה האחרונה: <b>${esc(h.name)}</b></p>
+    <div class="actions"><button class="btn primary" data-m="ok">פתיחה</button><button class="btn" data-m="cancel">לא עכשיו</button></div>`);
+  return new Promise((res) => {
+    box.onclick = async (e) => {
+      const m = e.target.dataset.m; if (!m) return;
+      closeModal();
+      if (m === 'ok') { await openFolder(h); res(true); } else res(false);
+    };
+  });
+}
+
+/* ---------------- demo project ---------------- */
+function demoImage(label, hue, portrait) {
+  const w = portrait ? 600 : 960, h = portrait ? 800 : 540;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue},45%,28%)"/><stop offset="1" stop-color="hsl(${(hue + 40) % 360},55%,12%)"/></linearGradient></defs>
+  <rect width="100%" height="100%" fill="url(#g)"/>
+  <circle cx="${w * 0.7}" cy="${h * 0.35}" r="${h * 0.18}" fill="hsla(${hue},70%,70%,.25)"/>
+  <rect x="0" y="${h * 0.72}" width="100%" height="${h * 0.28}" fill="rgba(0,0,0,.35)"/>
+  <text x="50%" y="${h * 0.88}" fill="#fff" font-family="monospace" font-size="${portrait ? 34 : 38}" text-anchor="middle">${esc(label)}</text></svg>`;
+  return new File([svg], label + '.svg', { type: 'image/svg+xml' });
+}
+
+const DEMO_SCRIPT = `פנים. דירה - לילה
+נועה (30) יושבת מול מסך מחשב בחדר חשוך. אור כחול מהמסך על פניה.
+נועה
+עוד ניסיון אחד.
+
+חוץ. גג בניין - שחר
+נועה עומדת על קצה הגג ומסתכלת על העיר המתעוררת. רוח חזקה.
+
+פנים. אולפן - יום
+אולפן ענק וריק. במרכזו מצלמה ישנה על חצובה. נועה נכנסת לאט.`;
+
+async function loadDemo() {
+  const store = new MemStore(); S.store = store;
+  const p = emptyProject('הפקת דמו: אור ראשון');
+  p.budget = 5000; p.creditPrice = { Higgsfield: 0.35, ElevenLabs: 0.1, Magnific: 0.2, 'אחר': 0 };
+  p.script.text = DEMO_SCRIPT; p.script.scenes = parseScript(DEMO_SCRIPT);
+  S.project = p; syncLocationsFromScenes();
+  p.characters.push({ name: 'נועה', desc: 'בת 30, יוצרת, עייפה אבל עקשנית', refs: [], main: '' });
+  p.shots = [
+    { id: 'S01_SH01', scene: 'S01', desc: 'נועה מול המסך, אור כחול על הפנים', size: 'CU', move: 'סטטי', characters: ['נועה'], status: '' },
+    { id: 'S01_SH02', scene: 'S01', desc: 'הידיים על המקלדת', size: 'ECU', move: 'דולי איטי', characters: ['נועה'], status: '' },
+    { id: 'S02_SH01', scene: 'S02', desc: 'נועה על קצה הגג, העיר מאחור', size: 'WS', move: 'רחפן מתרחק', characters: ['נועה'], status: '' },
+    { id: 'S03_SH01', scene: 'S03', desc: 'האולפן הריק, המצלמה במרכז', size: 'EWS', move: 'סטטי', characters: [], status: '' },
+  ];
+  for (const [i, l] of p.locations.entries()) {
+    const f = demoImage(l.name, 200 + i * 50, true); const path = `04_locations/${safeName(l.name)}/${f.name}`;
+    await store.write(path, f); l.refs.push(path); l.main = path;
+  }
+  { const f = demoImage('נועה', 20, true); const path = `05_characters/נועה/${f.name}`; await store.write(path, f); p.characters[0].refs.push(path); p.characters[0].main = path; }
+  for (const [i, n] of ['מודבורד 1', 'פלטת צבע', 'תאורה'].entries()) {
+    const f = demoImage(n, 280 + i * 30); const path = `06_references/${f.name}`; await store.write(path, f);
+    p.references.push({ file: path, title: n, tags: ['סגנון'], links: [] });
+  }
+  const hues = { S01: 220, S02: 30, S03: 140 };
+  for (const sh of p.shots) {
+    const hue = hues[sh.scene];
+    const sb = await addTake(demoImage('SB ' + sh.id, hue), { shot: sh.id, kind: 'storyboard', tool: 'Higgsfield', model: 'Soul', credits: 1, prompt: 'storyboard sketch, ' + sh.desc });
+    for (let k = 0; k < (sh.id === 'S01_SH01' ? 6 : 4); k++) {
+      await addTake(demoImage(`${sh.id} still ${k + 1}`, hue + k * 12), { shot: sh.id, kind: 'still', tool: 'Higgsfield', model: 'Soul', credits: 2, prompt: `${sh.desc}, cinematic, 35mm, moody light` });
+    }
+    if (sh.scene !== 'S03') for (let k = 0; k < 2; k++) {
+      await addTake(demoImage(`${sh.id} video ${k + 1}`, hue + 60 + k * 15), { shot: sh.id, kind: 'video', tool: 'Higgsfield', model: 'Kling', credits: 12, prompt: `${sh.desc}, slow camera move` });
+    }
+    sb.selected = true;
+  }
+  p.takes.find((t) => t.id === '0003_S01_SH01_TK02').selected = true;
+  S.section = new URLSearchParams(location.search).get('section') || 'overview'; render();
+  toast('נטען פרויקט דמו. שינויים לא נשמרים לדיסק.');
+}
+
+/* ---------------- modal ---------------- */
+function modal(html) { const m = $('#modal'); m.innerHTML = `<div class="box">${html}</div>`; m.classList.remove('hidden'); return $('.box', m); }
+function closeModal() { $('#modal').classList.add('hidden'); $('#modal').innerHTML = ''; }
+$('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
+
+function formValues(box) { const o = {}; box.querySelectorAll('[name]').forEach((el) => (o[el.name] = el.type === 'file' ? el.files : el.value)); return o; }
+
+/* ---------------- render ---------------- */
+function render() {
+  const p = S.project;
+  $('#project-name').textContent = p ? p.name + (S.store?.demo ? ' (דמו)' : '') : '';
+  const counts = p ? {
+    script: p.script.scenes.length, shotlist: p.shots.length, locations: p.locations.length, characters: p.characters.length,
+    references: p.references.length, storyboard: p.takes.filter((t) => t.kind === 'storyboard').length,
+    stills: p.takes.filter((t) => t.kind === 'still').length, video: p.takes.filter((t) => t.kind === 'video').length,
+  } : {};
+  $('#nav').innerHTML = SECTIONS.map((s) => `<button class="${S.section === s.id ? 'active' : ''}" data-action="nav" data-id="${s.id}" ${p ? '' : 'disabled'}>
+    <span>${s.label}</span><span class="count">${counts[s.id] ?? ''}</span></button>`).join('');
+  $('#section-title').textContent = p ? SECTIONS.find((s) => s.id === S.section).label : 'ברוך הבא';
+  renderCost();
+  const v = $('#view');
+  if (!p) { v.innerHTML = welcome(); return; }
+  v.innerHTML = VIEWS[S.section]();
+  hydrateMedia(v);
+}
+
+function renderCost() {
+  const p = S.project; const el = $('#cost');
+  if (!p) { el.innerHTML = ''; return; }
+  const total = p.takes.reduce((a, t) => a + takeCost(t), 0);
+  const pct = p.budget ? Math.min(100, (total / p.budget) * 100) : 0;
+  el.innerHTML = `<span>עלות AI עד כה: <b>${ils(total)}</b></span>
+    ${p.budget ? `<span class="bar" title="${pct.toFixed(0)}% מהתקציב"><i style="width:${pct}%"></i></span><span>מתוך ${ils(p.budget)}</span>` : ''}
+    <button class="btn small" data-action="settings">הגדרות</button>`;
+}
+
+async function hydrateMedia(root) {
+  for (const el of root.querySelectorAll('[data-src]')) {
+    const u = await S.store.url(el.dataset.src);
+    if (u) el.src = u;
+  }
+}
+
+function welcome() {
+  return `<div class="empty" style="max-width:640px;margin:40px auto">
+    <h2 style="color:var(--text)">be-Production-studio</h2>
+    <p>ניהול הפקה מתסריט ועד מוצר סופי. כל החומרים נשמרים בתיקיית ההפקה במחשב שלך, והאפליקציה מציגה ומסדרת אותם.</p>
+    <div class="toolbar" style="justify-content:center">
+      <button class="btn primary" data-action="new-project">הפקה חדשה</button>
+      <button class="btn" data-action="open-folder">פתיחת תיקיית הפקה קיימת</button>
+      <button class="btn" data-action="demo">לנסות על פרויקט דמו</button>
+    </div>
+    ${window.showDirectoryPicker ? '' : '<p style="color:var(--red)">הדפדפן הזה לא תומך בגישה לתיקיות. אפשר לנסות את הדמו, אבל לעבודה אמיתית צריך Chrome או Edge.</p>'}
+  </div>`;
+}
+
+function thumb(t, opts = {}) {
+  const vid = isVideo(t.file);
+  const media = vid ? `<video data-src="${esc(t.file)}" muted loop preload="metadata"></video><span class="play">▶</span>` : `<img data-src="${esc(t.file)}" alt="">`;
+  const c = takeCost(t);
+  return `<div class="thumb ${t.selected ? 'selected' : ''} ${opts.portrait ? 'portrait' : ''}" data-action="lightbox" data-take="${esc(t.id)}">
+    ${media}<span class="tag">${esc(t.id)}</span>
+    ${c ? `<span class="cost-tag">${ils(c)}</span>` : ''}
+    <span class="pick" data-action="select" data-take="${esc(t.id)}" title="בחירה">${t.selected ? '✓' : ''}</span></div>`;
+}
+
+const VIEWS = {
+  overview() {
+    const p = S.project;
+    const total = p.takes.reduce((a, t) => a + takeCost(t), 0);
+    const drafts = p.takes.filter((t) => !t.selected).reduce((a, t) => a + takeCost(t), 0);
+    const byStatus = SHOT_STATUS.map((st) => [st, p.shots.filter((s) => shotStatus(s) === st).length]);
+    const byScene = p.script.scenes.map((sc) => [sc, p.takes.filter((t) => t.shot.startsWith(sc.id + '_')).reduce((a, t) => a + takeCost(t), 0)]);
+    const byTool = TOOLS.map((tl) => [tl, p.takes.filter((t) => t.tool === tl).reduce((a, t) => a + takeCost(t), 0)]).filter(([, v]) => v);
+    return `<div class="stats">
+      <div class="stat"><div class="v">${p.script.scenes.length}</div><div class="l">סצנות</div></div>
+      <div class="stat"><div class="v">${p.shots.length}</div><div class="l">שוטים</div></div>
+      <div class="stat"><div class="v">${p.takes.filter((t) => t.kind !== 'storyboard').length}</div><div class="l">טייקים שנוצרו</div></div>
+      <div class="stat"><div class="v">${ils(total)}</div><div class="l">עלות AI כוללת</div></div>
+      <div class="stat"><div class="v">${ils(drafts)}</div><div class="l">מתוכה על דרפטים</div></div>
+    </div>
+    <div class="card"><h3>סטטוס שוטים</h3><div class="chips">${byStatus.map(([s, n]) => `<span class="pill">${s}: ${n}</span>`).join('')}</div></div>
+    <div class="card"><h3>עלות לפי סצנה</h3><table>${byScene.map(([sc, v]) => `<tr><td style="width:70px;direction:ltr">${sc.id}</td><td>${esc(sc.heading)}</td><td>${ils(v)}</td></tr>`).join('') || '<tr><td class="muted">אין עדיין סצנות</td></tr>'}</table></div>
+    <div class="card"><h3>עלות לפי כלי</h3><table>${byTool.map(([tl, v]) => `<tr><td>${tl}</td><td>${ils(v)}</td></tr>`).join('') || '<tr><td class="muted">אין עדיין עלויות. מחיר קרדיט לכל כלי נקבע בהגדרות.</td></tr>'}</table></div>`;
+  },
+
+  script() {
+    const sc = S.project.script;
+    if (!sc.text) return `<div class="empty">עוד אין תסריט בהפקה.<br>
+      <button class="btn primary" data-action="script-edit">הדבקת טקסט התסריט</button>
+      <button class="btn" data-action="script-file">טעינת קובץ (txt / fountain)</button></div>`;
+    return `<div class="toolbar"><button class="btn" data-action="script-edit">עריכת התסריט</button>
+      <button class="btn" data-action="script-file">טעינת קובץ</button><span class="spacer"></span>
+      <span class="muted">${sc.scenes.length} סצנות זוהו${sc.file ? ' · ' + esc(sc.file) : ''}</span></div>
+      <div class="script-wrap"><div class="scene-list card">${sc.scenes.map((s) => `<a href="#${s.id}">${s.id} · ${esc(s.location)}</a>`).join('')}</div>
+      <div>${sc.scenes.map((s) => `<div class="scene-block" id="${s.id}"><div class="scene-head">${s.id} · ${esc(s.heading)}</div><div class="scene-text">${esc(s.text)}</div></div>`).join('')
+        || `<div class="scene-text">${esc(sc.text)}</div><p class="muted">לא זוהו כותרות סצנה. כותרת סצנה מתחילה ב"פנים." או "חוץ." (או INT. / EXT.).</p>`}</div></div>`;
+  },
+
+  shotlist() {
+    const p = S.project;
+    if (!p.script.scenes.length) return `<div class="empty">כדי לבנות שוטינג צריך קודם תסריט עם סצנות.<br><button class="btn primary" data-action="nav" data-id="script">לתסריט</button></div>`;
+    const rows = p.script.scenes.map((sc) => {
+      const shots = p.shots.filter((s) => s.scene === sc.id);
+      return `<tr class="scene-row"><td colspan="7">${sc.id} · ${esc(sc.heading)}</td><td><button class="btn small" data-action="add-shot" data-scene="${sc.id}">+ שוט</button></td></tr>` +
+        shots.map((s) => `<tr data-shot="${s.id}">
+          <td style="direction:ltr;font-family:monospace;color:var(--accent)">${s.id}</td>
+          <td><input data-field="desc" value="${esc(s.desc)}" placeholder="תיאור השוט"></td>
+          <td style="width:90px"><input data-field="size" value="${esc(s.size)}" placeholder="WS / CU"></td>
+          <td style="width:120px"><input data-field="move" value="${esc(s.move)}" placeholder="תנועה"></td>
+          <td style="width:140px"><input data-field="characters" value="${esc((s.characters || []).join(', '))}" placeholder="דמויות"></td>
+          <td>${esc(sc.location)}</td>
+          <td><span class="pill">${shotStatus(s)}</span></td>
+          <td><button class="btn small ghost" data-action="del-shot" data-shot="${s.id}" title="מחיקת שוט">✕</button></td></tr>`).join('');
+    }).join('');
+    return `<table><thead><tr><th>מספר</th><th>תיאור</th><th>גודל</th><th>תנועה</th><th>דמויות</th><th>לוקיישן</th><th>סטטוס</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+  },
+
+  locations() { return entityView('locations', 'לוקיישן', '04_locations'); },
+  characters() { return entityView('characters', 'דמות', '05_characters'); },
+
+  references() {
+    const p = S.project;
+    return `<div class="toolbar"><button class="btn primary" data-action="add-refs">+ הוספת רפרנסים</button></div>
+      ${p.references.length ? `<div class="grid big">${p.references.map((r, i) => `<div><div class="thumb" data-action="lightbox-file" data-file="${esc(r.file)}">
+        ${isVideo(r.file) ? `<video data-src="${esc(r.file)}" muted preload="metadata"></video>` : `<img data-src="${esc(r.file)}" alt="">`}</div>
+        <div style="font-size:13px;padding:6px 2px">${esc(r.title)} <span class="muted">${(r.tags || []).map(esc).join(' · ')}</span>
+        <button class="btn small ghost" data-action="del-ref" data-i="${i}">✕</button></div></div>`).join('')}</div>`
+        : '<div class="empty">אין עדיין רפרנסים. מודבורד, סגנון, צבע, תאורה ופריימים מסרטים.</div>'}`;
+  },
+
+  storyboard() {
+    const p = S.project;
+    if (!p.shots.length) return `<div class="empty">הסטוריבורד נבנה לפי השוטינג. אין עדיין שוטים.<br><button class="btn primary" data-action="nav" data-id="shotlist">לשוטינג</button></div>`;
+    return `<div class="board">${p.shots.map((s) => {
+      const sel = takesOf(s.id, 'storyboard').find((t) => t.selected) || takesOf(s.id, 'storyboard').slice(-1)[0];
+      return `<div class="frame">${sel ? thumb(sel) : `<div class="thumb" style="display:flex;align-items:center;justify-content:center;cursor:default"><span class="muted">אין פריים</span></div>`}
+        <div class="meta"><span class="id">${s.id}</span> ${esc(s.desc)} <span class="muted">${esc(s.size)}</span><br>
+        <button class="btn small" data-action="add-takes" data-kind="storyboard" data-shot="${s.id}">+ פריים</button>
+        ${takesOf(s.id, 'storyboard').length > 1 ? `<button class="btn small ghost" data-action="nav-shot" data-kind="storyboard" data-shot="${s.id}">כל האופציות (${takesOf(s.id, 'storyboard').length})</button>` : ''}</div></div>`;
+    }).join('')}</div>${S.focusShot?.kind === 'storyboard' ? takesBlock(p.shots.find((x) => x.id === S.focusShot.shot), 'storyboard') : ''}`;
+  },
+
+  stills() { return productionView('still'); },
+  video() { return productionView('video'); },
+};
+
+function entityView(key, noun, dir) {
+  const list = S.project[key];
+  return `<div class="toolbar"><button class="btn primary" data-action="add-entity" data-key="${key}">+ ${noun} חדש${key === 'characters' ? 'ה' : ''}</button>
+    ${key === 'locations' ? '<span class="muted">לוקיישנים נוצרים אוטומטית מכותרות הסצנות בתסריט</span>' : ''}</div>
+    ${list.length ? list.map((e, i) => {
+      const scenes = key === 'locations' ? S.project.script.scenes.filter((s) => s.location === e.name) : S.project.shots.filter((s) => (s.characters || []).includes(e.name));
+      return `<div class="card entity"><div class="main-img">${e.main ? `<img data-src="${esc(e.main)}" alt="">` : 'אין תמונה נבחרת'}</div>
+      <div><h3>${esc(e.name)}</h3><div class="sub">${esc(e.desc || '')}</div>
+        <div class="chips">${scenes.map((s) => `<span class="pill">${s.id}</span>`).join('') || '<span class="muted" style="font-size:13px">לא משויך עדיין לסצנות</span>'}</div>
+        <div class="grid">${(e.refs || []).map((r) => `<div class="thumb portrait ${r === e.main ? 'selected' : ''}" data-action="lightbox-file" data-file="${esc(r)}">
+          <img data-src="${esc(r)}" alt=""><span class="pick" data-action="entity-main" data-key="${key}" data-i="${i}" data-file="${esc(r)}" title="תמונה ראשית">${r === e.main ? '✓' : ''}</span></div>`).join('')}</div>
+        <div class="toolbar" style="margin-top:10px"><button class="btn small" data-action="entity-refs" data-key="${key}" data-i="${i}" data-dir="${dir}">+ תמונות</button></div>
+      </div></div>`;
+    }).join('') : `<div class="empty">אין עדיין ${key === 'locations' ? 'לוקיישנים' : 'דמויות'}.</div>`}`;
+}
+
+function productionView(kind) {
+  const p = S.project;
+  if (!p.shots.length) return `<div class="empty">היצור נבנה לפי השוטינג. אין עדיין שוטים.<br><button class="btn primary" data-action="nav" data-id="shotlist">לשוטינג</button></div>`;
+  return p.script.scenes.map((sc) => {
+    const shots = p.shots.filter((s) => s.scene === sc.id); if (!shots.length) return '';
+    return `<h3 style="margin:18px 0 8px;color:var(--accent)">${sc.id} · ${esc(sc.heading)}</h3>` + shots.map((s) => takesBlock(s, kind)).join('');
+  }).join('');
+}
+
+function takesBlock(s, kind) {
+  if (!s) return '';
+  const takes = takesOf(s.id, kind).slice().reverse();
+  const sel = takes.find((t) => t.selected);
+  const drafts = takes.filter((t) => !t.selected);
+  const key = s.id + kind;
+  const open = S.showDrafts[key] ?? !sel;
+  const cost = takes.reduce((a, t) => a + takeCost(t), 0);
+  const hint = kind === 'video' ? takesOf(s.id, 'still').find((t) => t.selected) : null;
+  return `<div class="shot-block"><div class="shot-head"><span class="id">${s.id}</span><span class="desc">${esc(s.desc)} ${s.size ? '· ' + esc(s.size) : ''} ${s.move ? '· ' + esc(s.move) : ''}</span>
+    <span class="pill ${sel ? 'selected' : takes.length ? 'wip' : ''}">${sel ? 'נבחר <span dir="ltr">' + esc(sel.id) + '</span>' : takes.length ? takes.length + ' טייקים' : 'אין טייקים'}</span>
+    ${cost ? `<span class="muted">${ils(cost)}</span>` : ''}
+    <button class="btn small primary" data-action="add-takes" data-kind="${kind}" data-shot="${s.id}">+ טייקים</button></div>
+    ${hint ? `<div class="muted" style="font-size:13px;margin-bottom:8px">Still נבחר שישמש כ-reference: ${esc(hint.id)}</div>` : ''}
+    ${sel ? `<div class="grid big">${thumb(sel)}</div>` : ''}
+    ${drafts.length ? `<div class="drafts-toggle" data-action="toggle-drafts" data-key="${key}">${open ? '▾' : '▸'} דרפטים (${drafts.length})</div>
+      ${open ? `<div class="grid">${drafts.map((t) => thumb(t)).join('')}</div>` : ''}` : ''}
+  </div>`;
+}
+
+/* ---------------- actions ---------------- */
+async function pickFiles(accept, multiple = true) {
+  return new Promise((res) => {
+    const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.multiple = multiple;
+    i.onchange = () => res([...i.files]); i.click();
+  });
+}
+
+const ACTIONS = {
+  nav(d) { S.section = d.id; S.focusShot = null; render(); $('#view').scrollTop = 0; },
+  'nav-shot'(d) { S.focusShot = { shot: d.shot, kind: d.kind }; render(); setTimeout(() => $('#view').scrollTo({ top: $('#view').scrollHeight, behavior: 'smooth' }), 50); },
+  'open-folder'() { openFolder(); },
+  'new-project'() { openFolder(); },
+  demo() { loadDemo(); },
+  'toggle-drafts'(d) { const sel = S.showDrafts[d.key]; S.showDrafts[d.key] = !(sel ?? true); render(); },
+  select(d, e) { e.stopPropagation(); selectTake(d.take); },
+  lightbox(d) { openLightbox(d.take); },
+  'lightbox-file'(d) { openLightbox(null, d.file); },
+
+  settings() {
+    const p = S.project;
+    const box = modal(`<h2>הגדרות הפקה</h2>
+      <div class="field"><label>שם ההפקה</label><input name="name" value="${esc(p.name)}"></div>
+      <div class="field"><label>תקציב AI כולל (₪)</label><input name="budget" type="number" value="${p.budget}"></div>
+      <h3 style="font-size:14px">מחיר קרדיט אחד בשקלים, לכל כלי</h3>
+      <div class="row2">${TOOLS.map((t) => `<div class="field"><label>${t}</label><input name="cp_${t}" type="number" step="0.01" value="${p.creditPrice[t] ?? 0}"></div>`).join('')}</div>
+      <div class="actions"><button class="btn primary" data-m="save">שמירה</button><button class="btn" data-m="cancel">ביטול</button></div>`);
+    box.onclick = async (e) => {
+      const m = e.target.dataset.m; if (!m) return;
+      if (m === 'save') {
+        const v = formValues(box); p.name = v.name; p.budget = Number(v.budget) || 0;
+        TOOLS.forEach((t) => (p.creditPrice[t] = Number(v['cp_' + t]) || 0));
+        await save();
+      }
+      closeModal(); render();
+    };
+  },
+
+  'script-edit'() {
+    const box = modal(`<h2>טקסט התסריט</h2><p class="muted" style="font-size:13px">כל סצנה מתחילה בשורת כותרת כמו "פנים. דירה - לילה". שם הלוקיישן נלקח מהכותרת.</p>
+      <textarea name="text">${esc(S.project.script.text)}</textarea>
+      <div class="actions"><button class="btn primary" data-m="save">שמירה וזיהוי סצנות</button><button class="btn" data-m="cancel">ביטול</button></div>`);
+    box.parentElement.querySelector('.box').style.width = 'min(900px,94vw)';
+    box.onclick = async (e) => {
+      const m = e.target.dataset.m; if (!m) return;
+      if (m === 'save') await setScript(formValues(box).text);
+      closeModal(); render();
+    };
+  },
+
+  async 'script-file'() {
+    const [f] = await pickFiles('.txt,.fountain,.pdf,.docx,.fdx', false); if (!f) return;
+    await S.store.write(`01_script/${f.name}`, f); S.project.script.file = f.name;
+    if (/\.(txt|fountain)$/i.test(f.name)) await setScript(await f.text());
+    else { await save(); toast('הקובץ נשמר בתיקיית התסריט. כדי לזהות סצנות, הדבק את הטקסט שלו בעריכה.'); ACTIONS['script-edit'](); }
+    render();
+  },
+
+  async 'add-shot'(d) {
+    const p = S.project; const n = p.shots.filter((s) => s.scene === d.scene).length + 1;
+    let id = `${d.scene}_SH${pad(n)}`; let k = n; while (p.shots.find((s) => s.id === id)) id = `${d.scene}_SH${pad(++k)}`;
+    const idx = p.shots.map((s) => s.scene <= d.scene).lastIndexOf(true);
+    p.shots.splice(idx + 1, 0, { id, scene: d.scene, desc: '', size: '', move: '', characters: [], status: '' });
+    await save(); render();
+  },
+
+  async 'del-shot'(d) {
+    if (S.project.takes.some((t) => t.shot === d.shot)) { toast('לשוט הזה יש כבר טייקים, לכן הוא לא נמחק'); return; }
+    S.project.shots = S.project.shots.filter((s) => s.id !== d.shot); await save(); render();
+  },
+
+  'add-entity'(d) {
+    const noun = d.key === 'locations' ? 'לוקיישן' : 'דמות';
+    const box = modal(`<h2>${noun} חדש${d.key === 'characters' ? 'ה' : ''}</h2>
+      <div class="field"><label>שם${d.key === 'locations' ? ' (כמו בכותרת הסצנה)' : ''}</label><input name="name"></div>
+      <div class="field"><label>תיאור</label><textarea name="desc"></textarea></div>
+      <div class="actions"><button class="btn primary" data-m="save">הוספה</button><button class="btn" data-m="cancel">ביטול</button></div>`);
+    box.onclick = async (e) => {
+      const m = e.target.dataset.m; if (!m) return;
+      const v = formValues(box);
+      if (m === 'save' && v.name.trim()) { S.project[d.key].push({ name: v.name.trim(), desc: v.desc, refs: [], main: '' }); await save(); }
+      closeModal(); render();
+    };
+  },
+
+  async 'entity-refs'(d) {
+    const files = await pickFiles('image/*'); if (!files.length) return;
+    const e = S.project[d.key][d.i];
+    for (const f of files) { const path = `${d.dir}/${safeName(e.name)}/${f.name}`; await S.store.write(path, f); e.refs.push(path); if (!e.main) e.main = path; }
+    await save(); render();
+  },
+
+  async 'entity-main'(d, ev) { ev.stopPropagation(); S.project[d.key][d.i].main = d.file; await save(); render(); },
+
+  async 'add-refs'() {
+    const files = await pickFiles('image/*,video/*'); if (!files.length) return;
+    const tags = prompt('תגיות לרפרנסים האלה (מופרדות בפסיק), לא חובה:', '') || '';
+    for (const f of files) {
+      const path = `06_references/${f.name}`; await S.store.write(path, f);
+      S.project.references.push({ file: path, title: f.name.replace(/\.[^.]+$/, ''), tags: tags.split(',').map((t) => t.trim()).filter(Boolean), links: [] });
+    }
+    await save(); render();
+  },
+
+  async 'del-ref'(d) { S.project.references.splice(Number(d.i), 1); await save(); render(); },
+
+  'add-takes'(d) {
+    const p = S.project; const isVid = d.kind === 'video';
+    const label = { storyboard: 'פריימים לסטוריבורד', still: 'טייקים של תמונה', video: 'טייקים של וידאו' }[d.kind];
+    const box = modal(`<h2>${label} · <span style="direction:ltr;display:inline-block">${d.shot}</span></h2>
+      <div class="field"><label>קבצים (אפשר כמה בבת אחת)</label><input name="files" type="file" multiple accept="${isVid ? 'video/*' : 'image/*'}"></div>
+      <div class="field"><label>מקור</label><select name="source"><option value="ai">ג'ינרוט AI (נספר במונה ובעלות)</option><option value="upload">חומר שלי (לא נספר)</option></select></div>
+      <div class="row2"><div class="field"><label>כלי</label><select name="tool">${TOOLS.map((t) => `<option>${t}</option>`).join('')}</select></div>
+      <div class="field"><label>מודל</label><input name="model" placeholder="למשל Soul, Kling, Veo"></div></div>
+      <div class="field"><label>קרדיטים לכל טייק</label><input name="credits" type="number" step="0.1" value="0"></div>
+      <div class="field"><label>פרומפט</label><textarea name="prompt" dir="auto"></textarea></div>
+      <p class="muted" style="font-size:13px">הקבצים יועתקו לתיקיית הדרפטים של השוט. ג'ינרוט AI יקבל שם קבוע עם המונה, למשל ${pad(p.counter + 1, 4)}_${d.shot}_TK${pad(takesOf(d.shot, d.kind).filter((t) => t.source !== 'upload').length + 1)}. חומר שלך לא נספר ומקבל שם זמני UP_.</p>
+      <div class="actions"><button class="btn primary" data-m="save">הוספה</button><button class="btn" data-m="cancel">ביטול</button></div>`);
+    box.onclick = async (e) => {
+      const m = e.target.dataset.m; if (!m) return;
+      if (m === 'save') {
+        const v = formValues(box); const files = [...(v.files || [])];
+        if (!files.length) { toast('לא נבחרו קבצים'); return; }
+        e.target.disabled = true; e.target.textContent = 'מעתיק...';
+        for (const f of files) await addTake(f, { shot: d.shot, kind: d.kind, source: v.source, tool: v.tool, model: v.model, credits: v.credits, prompt: v.prompt });
+        await save(); toast(`נוספו ${files.length} טייקים ל-${d.shot}`);
+      }
+      closeModal(); render();
+    };
+  },
+};
+
+async function setScript(text) {
+  const p = S.project; p.script.text = text; p.script.scenes = parseScript(text);
+  syncLocationsFromScenes(); await save();
+  toast(`זוהו ${p.script.scenes.length} סצנות`);
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]'); if (!el) return;
+  const fn = ACTIONS[el.dataset.action]; if (fn) fn(el.dataset, e);
+});
+
+document.addEventListener('change', async (e) => {
+  const inp = e.target.closest('[data-field]'); if (!inp) return;
+  const tr = inp.closest('[data-shot]'); const shot = S.project.shots.find((s) => s.id === tr.dataset.shot); if (!shot) return;
+  const f = inp.dataset.field;
+  shot[f] = f === 'characters' ? inp.value.split(',').map((x) => x.trim()).filter(Boolean) : inp.value;
+  if (f === 'characters') for (const name of shot.characters) if (!S.project.characters.find((c) => c.name === name)) S.project.characters.push({ name, desc: '', refs: [], main: '' });
+  await save(); renderCost();
+});
+
+document.addEventListener('mouseover', (e) => { const v = e.target.closest('.thumb video'); if (v) v.play().catch(() => {}); });
+document.addEventListener('mouseout', (e) => { const v = e.target.closest('.thumb video'); if (v) v.pause(); });
+
+/* ---------------- lightbox ---------------- */
+function lbList() {
+  if (!S.lb.take) return [S.lb.file];
+  const t = S.project.takes.find((x) => x.id === S.lb.take);
+  return takesOf(t.shot, t.kind).map((x) => x.id);
+}
+
+async function openLightbox(takeId, file) {
+  S.lb = { take: takeId, file, zoom: 1, x: 0, y: 0 };
+  $('#lightbox').classList.remove('hidden');
+  await drawLightbox();
+}
+
+async function drawLightbox() {
+  const lb = $('#lightbox'); const t = S.lb.take ? S.project.takes.find((x) => x.id === S.lb.take) : null;
+  const path = t ? t.file : S.lb.file; const url = await S.store.url(path);
+  const media = isVideo(path) ? `<video src="${url}" controls autoplay loop></video>` : `<img src="${url}" alt="" draggable="false">`;
+  lb.innerHTML = `<button class="lb-close" data-lb="close">✕</button><div class="lb-stage">${media}</div>
+    <div class="lb-bar">${t ? `<span class="id">${esc(t.id)}</span><span class="muted">${esc(t.tool)} ${esc(t.model)} · ${t.date} · ${ils(takeCost(t))}</span>
+      <span class="prompt">${esc(t.prompt)}</span>
+      <button class="btn small" data-lb="copy">העתקת פרומפט</button>
+      <button class="btn small ${t.selected ? '' : 'primary'}" data-lb="select">${t.selected ? 'ביטול בחירה' : 'בחירה'}</button>` : `<span class="muted">${esc(path)}</span>`}
+      <span class="muted" style="font-size:12px">חיצים: מעבר · גלגלת: זום · Esc: סגירה</span></div>`;
+  applyZoom();
+}
+
+function applyZoom() { const m = $('#lightbox .lb-stage > *'); if (m) m.style.transform = `translate(${S.lb.x}px,${S.lb.y}px) scale(${S.lb.zoom})`; }
+function closeLightbox() { $('#lightbox').classList.add('hidden'); $('#lightbox').innerHTML = ''; S.lb = null; }
+function stepLightbox(dir) {
+  if (!S.lb?.take) return; const list = lbList(); const i = list.indexOf(S.lb.take);
+  S.lb.take = list[(i + dir + list.length) % list.length]; S.lb.zoom = 1; S.lb.x = S.lb.y = 0; drawLightbox();
+}
+
+$('#lightbox').addEventListener('click', async (e) => {
+  const a = e.target.dataset.lb;
+  if (a === 'close' || e.target.classList.contains('lb-stage')) closeLightbox();
+  else if (a === 'copy') { const t = S.project.takes.find((x) => x.id === S.lb.take); await navigator.clipboard.writeText(t.prompt); toast('הפרומפט הועתק'); }
+  else if (a === 'select') { await selectTake(S.lb.take); drawLightbox(); }
+});
+$('#lightbox').addEventListener('wheel', (e) => { if (!S.lb) return; e.preventDefault(); S.lb.zoom = Math.min(8, Math.max(1, S.lb.zoom * (e.deltaY < 0 ? 1.15 : 0.87))); if (S.lb.zoom === 1) S.lb.x = S.lb.y = 0; applyZoom(); }, { passive: false });
+let drag = null;
+$('#lightbox').addEventListener('mousedown', (e) => { if (S.lb?.zoom > 1 && e.target.tagName === 'IMG') drag = { x: e.clientX - S.lb.x, y: e.clientY - S.lb.y }; });
+window.addEventListener('mousemove', (e) => { if (drag) { S.lb.x = e.clientX - drag.x; S.lb.y = e.clientY - drag.y; applyZoom(); } });
+window.addEventListener('mouseup', () => (drag = null));
+document.addEventListener('keydown', (e) => {
+  if (!S.lb) { if (e.key === 'Escape') closeModal(); return; }
+  if (e.key === 'Escape') closeLightbox();
+  if (e.key === 'ArrowLeft') stepLightbox(1);
+  if (e.key === 'ArrowRight') stepLightbox(-1);
+});
+
+/* ---------------- boot ---------------- */
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+render();
+if (new URLSearchParams(location.search).has('demo')) loadDemo();
+else tryReopenLast();

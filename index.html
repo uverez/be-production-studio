@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>be-Production-studio</title>
+<meta name="theme-color" content="#0e0f12">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><span class="dot"></span>be-Production-studio</div>
+    <div id="project-name" class="project-name"></div>
+    <nav id="nav"></nav>
+    <div class="side-foot">
+      <button class="btn ghost" data-action="open-folder">פתיחת תיקיית הפקה</button>
+      <button class="btn ghost" data-action="new-project">הפקה חדשה</button>
+      <button class="btn ghost" data-action="demo">פרויקט דמו</button>
+    </div>
+  </aside>
+  <main id="main">
+    <header id="topbar">
+      <h1 id="section-title"></h1>
+      <div id="cost" class="cost"></div>
+    </header>
+    <section id="view"></section>
+  </main>
+</div>
+<div id="modal" class="modal hidden"></div>
+<div id="lightbox" class="lightbox hidden"></div>
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>
