@@ -1,4 +1,4 @@
-/* be-Production-studio — v0.1
+/* be-Production-studio — v0.5
    One page app. Reads and writes a production folder on the user's computer
    (File System Access API, Chrome/Edge). All project data lives in <folder>/project.json. */
 'use strict';
@@ -6,11 +6,13 @@
 const SECTIONS = [
   { id: 'overview',   label: 'סקירה' },
   { id: 'inbox',      label: 'נכנסים' },
+  { id: 'requests',   label: 'בקשות לקלוד' },
   { id: 'script',     label: 'תסריט' },
   { id: 'shotlist',   label: 'שוטינג' },
   { id: 'locations',  label: 'לוקיישנים' },
   { id: 'characters', label: 'דמויות' },
   { id: 'references', label: 'רפרנסים' },
+  { id: 'prompts',    label: 'ספריית פרומפטים' },
   { id: 'storyboard', label: 'סטוריבורד' },
   { id: 'stills',     label: 'יצור שוטים' },
   { id: 'video',      label: 'יצור וידאו' },
@@ -100,14 +102,22 @@ function emptyProject(name) {
     counter: 0,
     script: { file: '', text: '', scenes: [] },
     shots: [], locations: [], characters: [], references: [], takes: [], timeline: [],
+    prompts: [], requests: [],
   };
 }
 
 async function save() {
-  const p = S.project; p.updated = new Date().toISOString();
+  const p = S.project;
+  if (!S.store.demo && S.lastMod) {
+    // Never overwrite changes someone else (Claude) wrote to project.json since we loaded it.
+    const m = await projectMtime();
+    if (m > S.lastMod) { await reloadIfChanged(true); toast('ההפקה עודכנה מבחוץ בינתיים, לכן הפעולה האחרונה לא נשמרה. נסה שוב.'); throw new Error('stale'); }
+  }
+  p.updated = new Date().toISOString();
   const json = JSON.stringify(p, null, 2);
   if (!S.store.demo && await S.store.exists('project.json')) await S.store.copy('project.json', 'project.bak.json');
   await S.store.write('project.json', json);
+  if (!S.store.demo) S.lastMod = await projectMtime();
 }
 
 function parseScript(text) {
@@ -222,8 +232,8 @@ async function openFolder(handle) {
       for (const d of DIRS) await store.dir(d);
     }
     edStop?.();
-    project.timeline = project.timeline || [];
-    S.store = store; S.project = project;
+    project.timeline = project.timeline || []; ensureV5(project);
+    S.store = store; S.project = project; S.lastMod = 0;
     S.inboxShot = null; S.lb = null;
     await refreshInbox();
     await save(); await idb.set('lastFolder', handle); await rememberRecent(handle, project.name);
@@ -297,7 +307,7 @@ const DEMO_SCRIPT = `פנים. דירה - לילה
 אולפן ענק וריק. במרכזו מצלמה ישנה על חצובה. נועה נכנסת לאט.`;
 
 async function loadDemo() {
-  const store = new MemStore(); S.store = store;
+  const store = new MemStore(); S.store = store; S.lastMod = 0;
   const p = emptyProject('הפקת דמו: אור ראשון');
   p.budget = 5000; p.creditPrice = { Higgsfield: 0.35, ElevenLabs: 0.1, Magnific: 0.2, 'אחר': 0 };
   p.script.text = DEMO_SCRIPT; p.script.scenes = parseScript(DEMO_SCRIPT);
@@ -343,6 +353,15 @@ async function loadDemo() {
     const f = demoImage(`higgsfield_download_${i + 1}`, 300 + i * 40); await store.write(`00_inbox/hf_${sh}_${i + 1}.svg`, f);
   }
   p.shots[1].lastPrompt = { still: 'hands on a keyboard, extreme close-up, blue screen light, cinematic, 35mm' };
+  p.prompts = [
+    { id: 'P01', title: 'סגנון כללי', cat: 'סגנון', text: 'Photorealistic live-action cinema, ARRI Alexa, anamorphic lens, natural cinematic grade, subtle film grain, no CGI look.', created: today() },
+    { id: 'P02', title: 'אור כחול של מסך', cat: 'תאורה', text: 'Cold blue monitor light on the face, dark room, soft falloff, practical light only.', created: today() },
+    { id: 'P03', title: 'נועה', cat: 'דמויות', text: 'Noa, a 30-year-old woman, tired but stubborn eyes, messy dark hair, oversized grey sweater.', created: today() },
+  ];
+  p.requests = [
+    { id: 'R001', shot: 'S01_SH01', kind: 'still', count: 4, text: 'אותו פריים, יותר קרוב לפנים, המסך משתקף בעיניים', base: '0003_S01_SH01_TK02', libs: ['P01', 'P02', 'P03'], status: 'pending', created: new Date().toISOString(), takes: [], note: '' },
+    { id: 'R002', shot: 'S02_SH01', kind: 'video', count: 2, text: 'רחפן מתרחק לאט, הרוח מזיזה את השיער', base: null, libs: ['P01'], status: 'pending', created: new Date().toISOString(), takes: [], note: '' },
+  ];
   await refreshInbox();
   S.section = new URLSearchParams(location.search).get('section') || 'overview'; render();
   toast('נטען פרויקט דמו. שינויים לא נשמרים לדיסק.');
@@ -362,7 +381,7 @@ function render() {
   const counts = p ? {
     script: p.script.scenes.length, shotlist: p.shots.length, locations: p.locations.length, characters: p.characters.length,
     references: p.references.length, storyboard: p.takes.filter((t) => t.kind === 'storyboard').length,
-    stills: p.takes.filter((t) => t.kind === 'still').length, video: p.takes.filter((t) => t.kind === 'video').length, edit: (p.timeline || []).length, inbox: (S.inboxFiles || []).length || '',
+    stills: p.takes.filter((t) => t.kind === 'still').length, video: p.takes.filter((t) => t.kind === 'video').length, edit: (p.timeline || []).length, requests: (p.requests || []).filter((r) => r.status === 'pending').length || '', prompts: (p.prompts || []).length || '', inbox: (S.inboxFiles || []).length || '',
   } : {};
   $('#nav').innerHTML = SECTIONS.map((s) => `<button class="${S.section === s.id ? 'active' : ''}" data-action="nav" data-id="${s.id}" ${p ? '' : 'disabled'}>
     <span>${s.label}</span><span class="count">${counts[s.id] ?? ''}</span></button>`).join('');
@@ -412,6 +431,7 @@ function thumb(t, opts = {}) {
   return `<div class="thumb ${t.selected ? 'selected' : ''} ${opts.portrait ? 'portrait' : ''}" data-action="lightbox" data-take="${esc(t.id)}">
     ${media}<span class="tag">${esc(t.id)}</span>
     ${c ? `<span class="cost-tag">${ils(c)}</span>` : ''}
+    ${t.prompt ? `<span class="copy-tag" data-action="copy-prompt" data-take="${esc(t.id)}" title="${esc(t.prompt.slice(0, 300))}">העתקת פרומפט</span>` : ''}
     <span class="pick" data-action="select" data-take="${esc(t.id)}" title="בחירה">${t.selected ? '✓' : ''}</span></div>`;
 }
 
@@ -488,12 +508,15 @@ const VIEWS = {
       return `<div class="frame" data-drop-shot="${s.id}" data-drop-kind="storyboard">${sel ? thumb(sel) : `<div class="thumb" style="display:flex;align-items:center;justify-content:center;cursor:default"><span class="muted">אין פריים</span></div>`}
         <div class="meta"><span class="id">${s.id}</span> ${esc(s.desc)} <span class="muted">${esc(s.size)}</span><br>
         <button class="btn small" data-action="add-takes" data-kind="storyboard" data-shot="${s.id}">+ פריים</button>
+        <button class="btn small accent" data-action="request" data-kind="storyboard" data-shot="${s.id}">בקשה לקלוד</button>
         ${takesOf(s.id, 'storyboard').length > 1 ? `<button class="btn small ghost" data-action="nav-shot" data-kind="storyboard" data-shot="${s.id}">כל האופציות (${takesOf(s.id, 'storyboard').length})</button>` : ''}</div></div>`;
     }).join('')}</div>${S.focusShot?.kind === 'storyboard' ? takesBlock(p.shots.find((x) => x.id === S.focusShot.shot), 'storyboard') : ''}`;
   },
 
   edit() { return editView(); },
   inbox() { return inboxView(); },
+  requests() { return requestsView(); },
+  prompts() { return promptsView(); },
   stills() { return productionView('still'); },
   video() { return productionView('video'); },
 };
@@ -535,6 +558,8 @@ function takesBlock(s, kind) {
   return `<div class="shot-block" data-drop-shot="${s.id}" data-drop-kind="${kind}"><div class="shot-head"><span class="id">${s.id}</span><span class="desc">${esc(s.desc)} ${s.size ? '· ' + esc(s.size) : ''} ${s.move ? '· ' + esc(s.move) : ''}</span>
     <span class="pill ${sel ? 'selected' : takes.length ? 'wip' : ''}">${sel ? 'נבחר <span dir="ltr">' + esc(sel.id) + '</span>' : takes.length ? takes.length + ' טייקים' : 'אין טייקים'}</span>
     ${cost ? `<span class="muted">${ils(cost)}</span>` : ''}
+    ${pendingReqs(s.id, kind).length ? `<span class="pill req-pill" data-action="nav" data-id="requests" title="בקשות שמחכות לביצוע">${pendingReqs(s.id, kind).length} בקשות פתוחות</span>` : ''}
+    <button class="btn small accent" data-action="request" data-kind="${kind}" data-shot="${s.id}">בקשה לקלוד</button>
     <button class="btn small" data-action="hf-prompt" data-kind="${kind}" data-shot="${s.id}">פרומפט ל-Higgsfield</button>
     <button class="btn small primary" data-action="add-takes" data-kind="${kind}" data-shot="${s.id}">+ טייקים</button><span class="muted" style="font-size:12px">או לגרור קבצים לכאן</span></div>
     ${hint ? `<div class="muted" style="font-size:13px;margin-bottom:8px">Still נבחר שישמש כ-reference: ${esc(hint.id)}</div>` : ''}
@@ -919,6 +944,148 @@ const ACTIONS = {
   },
 };
 
+/* ---------------- prompt library + requests to Claude (v0.5) ---------------- */
+const PROMPT_CATS = ['סגנון', 'תאורה', 'מצלמה', 'תנועה', 'דמויות', 'לוקיישן', 'אחר'];
+const KIND_LABEL = { still: 'סטילס', video: 'וידאו', storyboard: 'סטוריבורד' };
+const ensureV5 = (p) => { p.prompts = p.prompts || []; p.requests = p.requests || []; return p; };
+const pendingReqs = (shot, kind) => (S.project.requests || []).filter((r) => r.status === 'pending' && (!shot || r.shot === shot) && (!kind || r.kind === kind));
+const nextId = (list, pre, w) => { let n = list.length + 1; let id; do { id = pre + pad(n++, w); } while (list.some((x) => x.id === id)); return id; };
+const execPhrase = () => `בצע את הבקשות הפתוחות בהפקה "${S.project.name}"`;
+
+function promptsView() {
+  const p = ensureV5(S.project);
+  const byCat = PROMPT_CATS.map((c) => [c, p.prompts.filter((x) => (x.cat || 'אחר') === c)]).filter(([, l]) => l.length);
+  return `<div class="card" style="font-size:14px">פרומפטים קבועים של ההפקה: סגנון, תאורה, מצלמה, תיאורי דמויות ועוד. אפשר להעתיק אותם, ולצרף אותם לבקשות לקלוד בלחיצה. גם פרומפט של טייק שאהבת אפשר לשמור לכאן (בתצוגה המוגדלת של הטייק).</div>
+    <div class="toolbar"><button class="btn primary" data-action="prompt-edit">+ פרומפט חדש</button></div>
+    ${byCat.length ? byCat.map(([c, list]) => `<h3 class="sec-h">${esc(c)}</h3>${list.map((x) => `<div class="card prompt-card">
+      <div class="prompt-head"><b>${esc(x.title)}</b><span class="spacer"></span>
+        <button class="btn small" data-action="prompt-copy" data-id="${x.id}">העתקה</button>
+        <button class="btn small ghost" data-action="prompt-edit" data-id="${x.id}">עריכה</button>
+        <button class="btn small ghost" data-action="prompt-del" data-id="${x.id}" title="מחיקה">✕</button></div>
+      <div class="prompt-text" dir="auto">${esc(x.text)}</div></div>`).join('')}`).join('')
+    : '<div class="empty">הספרייה ריקה. הוסף פרומפט ראשון, למשל את הסגנון הוויזואלי של ההפקה.</div>'}`;
+}
+
+function requestsView() {
+  const p = ensureV5(S.project);
+  const pend = p.requests.filter((r) => r.status === 'pending');
+  const done = p.requests.filter((r) => r.status !== 'pending').slice().reverse();
+  const libT = (ids) => (ids || []).map((id) => p.prompts.find((x) => x.id === id)).filter(Boolean).map((x) => `<span class="pill">${esc(x.title)}</span>`).join('');
+  const card = (r, i) => `<div class="card req ${r.status}">
+    <div class="prompt-head"><span class="id" dir="ltr">${esc(r.shot)}</span><span class="pill">${KIND_LABEL[r.kind]} × ${r.count}</span>
+      ${r.base ? `<span class="muted" style="font-size:12px">מתוך <span dir="ltr">${esc(r.base)}</span></span>` : ''}
+      <span class="spacer"></span>
+      ${r.status === 'pending' ? `<button class="btn small ghost" data-action="request" data-req="${r.id}">עריכה</button><button class="btn small ghost" data-action="request-cancel" data-req="${r.id}">ביטול</button>`
+        : `<span class="pill ${r.status === 'done' ? 'selected' : ''}">${r.status === 'done' ? 'בוצע' : 'בוטל'}${r.doneDate ? ' · ' + r.doneDate : ''}</span>`}</div>
+    <div class="prompt-text" dir="auto">${esc(r.text) || '<span class="muted">בלי טקסט</span>'}</div>
+    ${libT(r.libs) ? `<div class="chips">${libT(r.libs)}</div>` : ''}
+    ${(r.takes || []).length ? `<div class="muted" style="font-size:12px">טייקים: <span dir="ltr">${r.takes.map(esc).join(', ')}</span></div>` : ''}
+    ${r.note ? `<div class="muted" style="font-size:12px">${esc(r.note)}</div>` : ''}</div>`;
+  return `<div class="card" style="font-size:14px">כאן מתרכזות הבקשות שכתבת לקלוד מתוך השוטים. כדי לבצע, כתוב בצ'אט של ההפקה <b>"בצע"</b>. קלוד יציג את העלות, ואחרי אישור ייצר, יוריד ויתייק. האפליקציה תתעדכן לבד.</div>
+    <div class="toolbar">${pend.length ? `<button class="btn primary" data-action="copy-exec">העתקת הודעת "בצע" לצ'אט</button>` : ''}<span class="muted">${pend.length} בקשות פתוחות</span></div>
+    ${pend.length ? pend.map(card).join('') : '<div class="empty">אין בקשות פתוחות. בכל שוט, בסקשנים של יצור שוטים, יצור וידאו וסטוריבורד, יש כפתור "בקשה לקלוד".</div>'}
+    ${done.length ? `<div class="drafts-toggle" data-action="toggle-drafts" data-key="__reqdone">${S.showDrafts.__reqdone ? '▾' : '▸'} בקשות שבוצעו (${done.length})</div>${S.showDrafts.__reqdone ? done.map(card).join('') : ''}` : ''}`;
+}
+
+function promptEditModal(init, onSaved) {
+  const p = ensureV5(S.project); const x = init.id ? p.prompts.find((q) => q.id === init.id) : null;
+  const v = x || init;
+  const box = modal(`<h2>${x ? 'עריכת פרומפט' : 'פרומפט חדש לספרייה'}</h2>
+    <div class="row2"><div class="field"><label>שם</label><input name="title" value="${esc(v.title || '')}" placeholder="למשל: סגנון כללי"></div>
+    <div class="field"><label>קטגוריה</label><select name="cat">${PROMPT_CATS.map((c) => `<option ${c === (v.cat || 'סגנון') ? 'selected' : ''}>${c}</option>`).join('')}</select></div></div>
+    <div class="field"><label>טקסט</label><textarea name="text" dir="auto" style="min-height:160px">${esc(v.text || '')}</textarea></div>
+    <div class="actions"><button class="btn primary" data-m="save">שמירה</button><button class="btn" data-m="cancel">ביטול</button></div>`);
+  box.onclick = async (e) => {
+    const m = e.target.dataset.m; if (!m) return;
+    if (m === 'save') {
+      const f = formValues(box); if (!f.text.trim()) { toast('צריך טקסט'); return; }
+      const title = f.title.trim() || f.text.trim().slice(0, 40);
+      if (x) Object.assign(x, { title, cat: f.cat, text: f.text });
+      else p.prompts.push({ id: nextId(p.prompts, 'P', 2), title, cat: f.cat, text: f.text, created: today(), from: init.from || '' });
+      await save(); toast('נשמר בספרייה'); onSaved?.();
+    }
+    closeModal(); render();
+  };
+}
+
+function requestModal(d) {
+  const p = ensureV5(S.project);
+  const r = d.req ? p.requests.find((x) => x.id === d.req) : null;
+  const shotId = r ? r.shot : d.shot; const kind0 = r ? r.kind : (d.kind || 'still');
+  const shot = p.shots.find((s) => s.id === shotId);
+  const stills = takesOf(shotId, 'still').slice().reverse();
+  const selStill = stills.find((t) => t.selected);
+  const base0 = r ? (r.base || '') : (kind0 === 'video' && selStill ? selStill.id : '');
+  const libs0 = new Set(r ? r.libs || [] : []);
+  const box = modal(`<h2>בקשה לקלוד · <span dir="ltr">${esc(shotId)}</span></h2>
+    <p class="muted" style="font-size:13px">${esc(shot?.desc || '')}</p>
+    <div class="row2"><div class="field"><label>מה לייצר</label><select name="kind">${['still', 'video', 'storyboard'].map((k) => `<option value="${k}" ${k === kind0 ? 'selected' : ''}>${KIND_LABEL[k]}</option>`).join('')}</select></div>
+      <div class="field"><label>כמה אופציות</label><input name="count" type="number" min="1" max="12" value="${r ? r.count : (kind0 === 'video' ? 2 : 4)}"></div></div>
+    <div class="field"><label>מה אתה רוצה (במילים שלך, עברית או אנגלית)</label><textarea name="text" dir="auto" style="min-height:110px" placeholder="למשל: אותו פריים, יותר ערפל, השמש נמוכה יותר">${esc(r ? r.text : '')}</textarea></div>
+    <div class="field"><label>לבסס על טייק (פריים פתיחה / רפרנס)</label><select name="base"><option value="">בלי, קלוד יבנה מהשוט</option>
+      ${stills.map((t) => `<option value="${esc(t.id)}" ${t.id === base0 ? 'selected' : ''}>${esc(t.id)}${t.selected ? ' (נבחר)' : ''}</option>`).join('')}</select></div>
+    ${p.prompts.length ? `<div class="field"><label>לצרף מהספרייה</label><div class="chips">${p.prompts.map((x) => `<span class="pill lib-chip ${libs0.has(x.id) ? 'on' : ''}" data-lib="${x.id}" title="${esc(x.text)}">${esc(x.title)}</span>`).join('')}</div></div>`
+      : '<p class="muted" style="font-size:12px">אפשר להוסיף פרומפטים קבועים בסקשן "ספריית פרומפטים" ולצרף אותם כאן.</p>'}
+    <p class="muted" style="font-size:12px">הבקשה נשמרת בהפקה. כדי לבצע, כותבים בצ'אט של ההפקה "בצע". קלוד מציג עלות לפני שהוא מייצר.</p>
+    <div class="actions"><button class="btn primary" data-m="save">${r ? 'שמירה' : 'הוספת בקשה'}</button><button class="btn" data-m="cancel">ביטול</button></div>`);
+  box.onclick = async (e) => {
+    const chip = e.target.closest('.lib-chip');
+    if (chip) { chip.classList.toggle('on'); return; }
+    const m = e.target.dataset.m; if (!m) return;
+    if (m === 'save') {
+      const f = formValues(box);
+      const libs = [...box.querySelectorAll('.lib-chip.on')].map((c) => c.dataset.lib);
+      if (!f.text.trim() && !libs.length) { toast('כתוב מה לייצר, או צרף פרומפט מהספרייה'); return; }
+      const data = { kind: f.kind, count: Math.max(1, Math.min(12, Number(f.count) || 1)), text: f.text.trim(), base: f.base || null, libs };
+      if (r) Object.assign(r, data);
+      else p.requests.push({ id: nextId(p.requests, 'R', 3), shot: shotId, ...data, status: 'pending', created: new Date().toISOString(), takes: [], note: '' });
+      await save();
+      toast(r ? 'הבקשה עודכנה' : `הבקשה נשמרה. ${pendingReqs().length} בקשות פתוחות`);
+    }
+    closeModal(); render();
+  };
+}
+
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); toast(msg || 'הועתק'); } catch { toast('ההעתקה נחסמה. אפשר לסמן ולהעתיק ידנית'); }
+}
+
+Object.assign(ACTIONS_EXTRA, {
+  request(d) { requestModal(d); },
+  async 'request-cancel'(d) { const r = S.project.requests.find((x) => x.id === d.req); if (!r) return; r.status = 'cancelled'; r.doneDate = today(); await save(); render(); toast('הבקשה בוטלה'); },
+  'copy-exec'() { copyText(execPhrase(), 'הועתק. הדבק בצ\'אט של ההפקה'); },
+  'prompt-edit'(d) { promptEditModal({ id: d.id }); },
+  'prompt-copy'(d) { const x = S.project.prompts.find((q) => q.id === d.id); if (x) copyText(x.text, 'הפרומפט הועתק'); },
+  async 'prompt-del'(d) {
+    const p = S.project; const used = p.requests.some((r) => r.status === 'pending' && (r.libs || []).includes(d.id));
+    if (used) { toast('הפרומפט מצורף לבקשה פתוחה, לכן הוא לא נמחק'); return; }
+    p.prompts = p.prompts.filter((x) => x.id !== d.id); await save(); render();
+  },
+  'copy-prompt'(d, e) { e.stopPropagation(); const t = S.project.takes.find((x) => x.id === d.take); if (t?.prompt) copyText(t.prompt, 'הפרומפט הועתק'); },
+});
+
+/* ---------------- live sync: pick up changes Claude writes to project.json ---------------- */
+async function projectMtime() { try { return (await S.store.file('project.json')).lastModified; } catch { return 0; } }
+async function reloadIfChanged(force) {
+  if (!S.project || !S.store || S.store.demo || reloadIfChanged.busy) return false;
+  reloadIfChanged.busy = true;
+  try {
+    const m = await projectMtime();
+    if (!m || !S.lastMod || m <= S.lastMod) return false;
+    const busyUi = !$('#modal').classList.contains('hidden') || S.lb || S.ed?.playing;
+    if (busyUi && !force) return false;
+    const fresh = JSON.parse(await S.store.readText('project.json'));
+    fresh.timeline = fresh.timeline || []; ensureV5(fresh);
+    const added = fresh.takes.length - S.project.takes.length;
+    S.project = fresh; S.lastMod = m; S.store.urls.clear?.();
+    await refreshInbox(); render();
+    toast(added > 0 ? `ההפקה עודכנה: ${added} טייקים חדשים` : 'ההפקה עודכנה');
+    return true;
+  } catch (e) { console.error(e); return false; } finally { reloadIfChanged.busy = false; }
+}
+window.addEventListener('focus', () => reloadIfChanged());
+setInterval(() => { if (document.visibilityState === 'visible') reloadIfChanged(); }, 5000);
+
 Object.assign(ACTIONS, ACTIONS_EXTRA);
 
 async function setScript(text) {
@@ -979,6 +1146,8 @@ async function drawLightbox() {
     <div class="lb-bar">${t ? `<span class="id">${esc(t.id)}</span><span class="muted">${esc(t.tool)} ${esc(t.model)} · ${t.date} · ${ils(takeCost(t))}</span>
       <span class="prompt">${esc(t.prompt)}</span>
       <button class="btn small" data-lb="copy">העתקת פרומפט</button>
+      ${t.prompt ? '<button class="btn small" data-lb="tolib">שמירה לספרייה</button>' : ''}
+      <button class="btn small" data-lb="request">בקשה לקלוד</button>
       <button class="btn small ${t.selected ? '' : 'primary'}" data-lb="select">${t.selected ? 'ביטול בחירה' : 'בחירה'}</button>` : `<span class="muted">${esc(path)}</span>`}
       <span class="muted" style="font-size:12px">חיצים: מעבר · גלגלת: זום · Esc: סגירה</span></div>`;
   applyZoom();
@@ -996,6 +1165,8 @@ $('#lightbox').addEventListener('click', async (e) => {
   if (a === 'close' || e.target.classList.contains('lb-stage')) closeLightbox();
   else if (a === 'copy') { const t = S.project.takes.find((x) => x.id === S.lb.take); await navigator.clipboard.writeText(t.prompt); toast('הפרומפט הועתק'); }
   else if (a === 'select') { await selectTake(S.lb.take); drawLightbox(); }
+  else if (a === 'tolib') { const t = S.project.takes.find((x) => x.id === S.lb.take); closeLightbox(); promptEditModal({ title: t.id, cat: 'סגנון', text: t.prompt, from: t.id }); }
+  else if (a === 'request') { const t = S.project.takes.find((x) => x.id === S.lb.take); closeLightbox(); S.project.requests = S.project.requests || []; requestModal({ shot: t.shot, kind: t.kind === 'still' ? 'video' : t.kind }); const sel = $('#modal select[name=base]'); if (sel && t.kind === 'still') sel.value = t.id; }
 });
 $('#lightbox').addEventListener('wheel', (e) => { if (!S.lb) return; e.preventDefault(); S.lb.zoom = Math.min(8, Math.max(1, S.lb.zoom * (e.deltaY < 0 ? 1.15 : 0.87))); if (S.lb.zoom === 1) S.lb.x = S.lb.y = 0; applyZoom(); }, { passive: false });
 let drag = null;
