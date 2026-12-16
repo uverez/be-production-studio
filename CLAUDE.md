@@ -25,3 +25,6 @@ When Yuval says "בצע" (execute) in a production thread:
 4. Generate (`count` options each), download results from the Higgsfield file host (allowed in the cloud environment "be-production-studio (Higgsfield downloads)"), file them per the contract above.
 5. Set the request `status: "done"`, `doneDate`, `takes: [new take ids]`, optional `note`.
 6. Write `project.json` (back up first). The app (v0.5+) polls `project.json` and reloads by itself; it refuses to overwrite a file changed outside it, so Yuval does not need to close the production.
+
+## Folders inside sections — v0.6+
+`project.folders = {locations: [], characters: [], references: [], prompts: []}`: folder paths like `"אודי"` or `"אודי/פריימים"`. Items (location, character, reference, prompt) carry an optional `folder` path; missing/empty = root. New reference files added inside a folder are written to `06_references/<folder path>/`.

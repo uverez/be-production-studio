@@ -1,4 +1,4 @@
-/* be-Production-studio — v0.5
+/* be-Production-studio — v0.6
    One page app. Reads and writes a production folder on the user's computer
    (File System Access API, Chrome/Edge). All project data lives in <folder>/project.json. */
 'use strict';
@@ -492,12 +492,14 @@ const VIEWS = {
 
   references() {
     const p = S.project;
-    return `<div class="toolbar"><button class="btn primary" data-action="add-refs">+ הוספת רפרנסים</button></div>
-      ${p.references.length ? `<div class="grid big">${p.references.map((r, i) => `<div><div class="thumb" data-action="lightbox-file" data-file="${esc(r.file)}">
+    const list = visibleItems('references');
+    return `<div class="toolbar"><button class="btn primary" data-action="add-refs">+ הוספת רפרנסים${curFolder('references') ? ' לתיקייה' : ''}</button></div>
+      ${folderBar('references')}
+      ${list.length ? `<div class="grid big">${list.map(([r, i]) => `<div><div class="thumb" data-action="lightbox-file" data-file="${esc(r.file)}">
         ${isVideo(r.file) ? `<video data-src="${esc(r.file)}" muted preload="metadata"></video>` : `<img data-src="${esc(r.file)}" alt="">`}</div>
         <div style="font-size:13px;padding:6px 2px">${esc(r.title)} <span class="muted">${(r.tags || []).map(esc).join(' · ')}</span>
-        <button class="btn small ghost" data-action="del-ref" data-i="${i}">✕</button></div></div>`).join('')}</div>`
-        : '<div class="empty">אין עדיין רפרנסים. מודבורד, סגנון, צבע, תאורה ופריימים מסרטים.</div>'}`;
+        ${moveBtn('references', i)}<button class="btn small ghost" data-action="del-ref" data-i="${i}">✕</button></div></div>`).join('')}</div>`
+        : `<div class="empty">${curFolder('references') ? 'התיקייה ריקה. אפשר להוסיף אליה רפרנסים.' : 'אין עדיין רפרנסים' + (foldersOf('references').length ? ' בראשי' : '') + '. מודבורד, סגנון, צבע, תאורה ופריימים מסרטים.'}</div>`}`;
   },
 
   storyboard() {
@@ -522,19 +524,20 @@ const VIEWS = {
 };
 
 function entityView(key, noun, dir) {
-  const list = S.project[key];
+  const list = visibleItems(key);
   return `<div class="toolbar"><button class="btn primary" data-action="add-entity" data-key="${key}">+ ${noun} חדש${key === 'characters' ? 'ה' : ''}</button>
     ${key === 'locations' ? '<span class="muted">לוקיישנים נוצרים אוטומטית מכותרות הסצנות בתסריט</span>' : ''}</div>
-    ${list.length ? list.map((e, i) => {
+    ${folderBar(key)}
+    ${list.length ? list.map(([e, i]) => {
       const scenes = key === 'locations' ? S.project.script.scenes.filter((s) => s.location === e.name) : S.project.shots.filter((s) => (s.characters || []).includes(e.name));
       return `<div class="card entity"><div class="main-img">${e.main ? `<img data-src="${esc(e.main)}" alt="">` : 'אין תמונה נבחרת'}</div>
       <div><h3>${esc(e.name)}</h3><div class="sub">${esc(e.desc || '')}</div>
         <div class="chips">${scenes.map((s) => `<span class="pill">${s.id}</span>`).join('') || '<span class="muted" style="font-size:13px">לא משויך עדיין לסצנות</span>'}</div>
         <div class="grid">${(e.refs || []).map((r) => `<div class="thumb portrait ${r === e.main ? 'selected' : ''}" data-action="lightbox-file" data-file="${esc(r)}">
           <img data-src="${esc(r)}" alt=""><span class="pick" data-action="entity-main" data-key="${key}" data-i="${i}" data-file="${esc(r)}" title="תמונה ראשית">${r === e.main ? '✓' : ''}</span></div>`).join('')}</div>
-        <div class="toolbar" style="margin-top:10px"><button class="btn small" data-action="entity-refs" data-key="${key}" data-i="${i}" data-dir="${dir}">+ תמונות</button></div>
+        <div class="toolbar" style="margin-top:10px"><button class="btn small" data-action="entity-refs" data-key="${key}" data-i="${i}" data-dir="${dir}">+ תמונות</button>${moveBtn(key, i)}</div>
       </div></div>`;
-    }).join('') : `<div class="empty">אין עדיין ${key === 'locations' ? 'לוקיישנים' : 'דמויות'}.</div>`}`;
+    }).join('') : `<div class="empty">${curFolder(key) ? 'התיקייה ריקה.' : `אין עדיין ${key === 'locations' ? 'לוקיישנים' : 'דמויות'}${foldersOf(key).length ? ' בראשי' : ''}.`}</div>`}`;
 }
 
 function productionView(kind) {
@@ -888,7 +891,7 @@ const ACTIONS = {
     box.onclick = async (e) => {
       const m = e.target.dataset.m; if (!m) return;
       const v = formValues(box);
-      if (m === 'save' && v.name.trim()) { S.project[d.key].push({ name: v.name.trim(), desc: v.desc, refs: [], main: '' }); await save(); }
+      if (m === 'save' && v.name.trim()) { S.project[d.key].push({ name: v.name.trim(), desc: v.desc, refs: [], main: '', folder: curFolder(d.key) }); await save(); }
       closeModal(); render();
     };
   },
@@ -906,8 +909,9 @@ const ACTIONS = {
     const files = await pickFiles('image/*,video/*'); if (!files.length) return;
     const tags = prompt('תגיות לרפרנסים האלה (מופרדות בפסיק), לא חובה:', '') || '';
     for (const f of files) {
-      const path = `06_references/${f.name}`; await S.store.write(path, f);
-      S.project.references.push({ file: path, title: f.name.replace(/\.[^.]+$/, ''), tags: tags.split(',').map((t) => t.trim()).filter(Boolean), links: [] });
+      const fold = curFolder('references');
+      const path = `06_references/${fold ? fold + '/' : ''}${f.name}`; await S.store.write(path, f);
+      S.project.references.push({ file: path, title: f.name.replace(/\.[^.]+$/, ''), tags: tags.split(',').map((t) => t.trim()).filter(Boolean), links: [], folder: fold });
     }
     await save(); render();
   },
@@ -954,16 +958,18 @@ const execPhrase = () => `בצע את הבקשות הפתוחות בהפקה "${
 
 function promptsView() {
   const p = ensureV5(S.project);
-  const byCat = PROMPT_CATS.map((c) => [c, p.prompts.filter((x) => (x.cat || 'אחר') === c)]).filter(([, l]) => l.length);
+  const vis = visibleItems('prompts').map(([x]) => x);
+  const byCat = PROMPT_CATS.map((c) => [c, vis.filter((x) => (x.cat || 'אחר') === c)]).filter(([, l]) => l.length);
   return `<div class="card" style="font-size:14px">פרומפטים קבועים של ההפקה: סגנון, תאורה, מצלמה, תיאורי דמויות ועוד. אפשר להעתיק אותם, ולצרף אותם לבקשות לקלוד בלחיצה. גם פרומפט של טייק שאהבת אפשר לשמור לכאן (בתצוגה המוגדלת של הטייק).</div>
     <div class="toolbar"><button class="btn primary" data-action="prompt-edit">+ פרומפט חדש</button></div>
+    ${folderBar('prompts')}
     ${byCat.length ? byCat.map(([c, list]) => `<h3 class="sec-h">${esc(c)}</h3>${list.map((x) => `<div class="card prompt-card">
       <div class="prompt-head"><b>${esc(x.title)}</b><span class="spacer"></span>
         <button class="btn small" data-action="prompt-copy" data-id="${x.id}">העתקה</button>
-        <button class="btn small ghost" data-action="prompt-edit" data-id="${x.id}">עריכה</button>
+        <button class="btn small ghost" data-action="prompt-edit" data-id="${x.id}">עריכה</button>${moveBtn('prompts', p.prompts.indexOf(x))}
         <button class="btn small ghost" data-action="prompt-del" data-id="${x.id}" title="מחיקה">✕</button></div>
       <div class="prompt-text" dir="auto">${esc(x.text)}</div></div>`).join('')}`).join('')
-    : '<div class="empty">הספרייה ריקה. הוסף פרומפט ראשון, למשל את הסגנון הוויזואלי של ההפקה.</div>'}`;
+    : `<div class="empty">${curFolder('prompts') ? 'התיקייה ריקה.' : p.prompts.length ? 'אין פרומפטים בראשי. הם בתוך התיקיות.' : 'הספרייה ריקה. הוסף פרומפט ראשון, למשל את הסגנון הוויזואלי של ההפקה.'}</div>`}`;
 }
 
 function requestsView() {
@@ -1001,7 +1007,7 @@ function promptEditModal(init, onSaved) {
       const f = formValues(box); if (!f.text.trim()) { toast('צריך טקסט'); return; }
       const title = f.title.trim() || f.text.trim().slice(0, 40);
       if (x) Object.assign(x, { title, cat: f.cat, text: f.text });
-      else p.prompts.push({ id: nextId(p.prompts, 'P', 2), title, cat: f.cat, text: f.text, created: today(), from: init.from || '' });
+      else p.prompts.push({ id: nextId(p.prompts, 'P', 2), title, cat: f.cat, text: f.text, created: today(), from: init.from || '', folder: curFolder('prompts') });
       await save(); toast('נשמר בספרייה'); onSaved?.();
     }
     closeModal(); render();
@@ -1024,7 +1030,7 @@ function requestModal(d) {
     <div class="field"><label>מה אתה רוצה (במילים שלך, עברית או אנגלית)</label><textarea name="text" dir="auto" style="min-height:110px" placeholder="למשל: אותו פריים, יותר ערפל, השמש נמוכה יותר">${esc(r ? r.text : '')}</textarea></div>
     <div class="field"><label>לבסס על טייק (פריים פתיחה / רפרנס)</label><select name="base"><option value="">בלי, קלוד יבנה מהשוט</option>
       ${stills.map((t) => `<option value="${esc(t.id)}" ${t.id === base0 ? 'selected' : ''}>${esc(t.id)}${t.selected ? ' (נבחר)' : ''}</option>`).join('')}</select></div>
-    ${p.prompts.length ? `<div class="field"><label>לצרף מהספרייה</label><div class="chips">${p.prompts.map((x) => `<span class="pill lib-chip ${libs0.has(x.id) ? 'on' : ''}" data-lib="${x.id}" title="${esc(x.text)}">${esc(x.title)}</span>`).join('')}</div></div>`
+    ${p.prompts.length ? `<div class="field"><label>לצרף מהספרייה</label><div class="chips">${p.prompts.map((x) => `<span class="pill lib-chip ${libs0.has(x.id) ? 'on' : ''}" data-lib="${x.id}" title="${esc(x.text)}">${x.folder ? `<span class="muted">${esc(x.folder.split('/').pop())} ‹ </span>` : ''}${esc(x.title)}</span>`).join('')}</div></div>`
       : '<p class="muted" style="font-size:12px">אפשר להוסיף פרומפטים קבועים בסקשן "ספריית פרומפטים" ולצרף אותם כאן.</p>'}
     <p class="muted" style="font-size:12px">הבקשה נשמרת בהפקה. כדי לבצע, כותבים בצ'אט של ההפקה "בצע". קלוד מציג עלות לפני שהוא מייצר.</p>
     <div class="actions"><button class="btn primary" data-m="save">${r ? 'שמירה' : 'הוספת בקשה'}</button><button class="btn" data-m="cancel">ביטול</button></div>`);
@@ -1085,6 +1091,86 @@ async function reloadIfChanged(force) {
 }
 window.addEventListener('focus', () => reloadIfChanged());
 setInterval(() => { if (document.visibilityState === 'visible') reloadIfChanged(); }, 5000);
+
+/* ---------------- folders inside sections (v0.6) ---------------- */
+S.folderAt = {};
+const foldersOf = (key) => { const p = S.project; p.folders = p.folders || {}; return (p.folders[key] = p.folders[key] || []); };
+const curFolder = (key) => (foldersOf(key).includes(S.folderAt[key]) ? S.folderAt[key] : '');
+const parentOf = (f) => (f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '');
+const inFolder = (item, path) => (item.folder || '') === path;
+const underFolder = (item, path) => { const f = item.folder || ''; return f === path || f.startsWith(path + '/'); };
+const folderItems = (key) => (key === 'prompts' ? ensureV5(S.project).prompts : S.project[key]);
+const visibleItems = (key) => folderItems(key).map((x, i) => [x, i]).filter(([x]) => inFolder(x, curFolder(key)));
+
+function folderBar(key) {
+  const path = curFolder(key); const parts = path ? path.split('/') : [];
+  const kids = foldersOf(key).filter((f) => parentOf(f) === path).sort((a, b) => a.localeCompare(b, 'he'));
+  const crumbs = [`<button class="crumb ${path ? '' : 'cur'}" data-action="folder-go" data-key="${key}" data-path="">ראשי</button>`]
+    .concat(parts.map((n, i) => { const pth = parts.slice(0, i + 1).join('/'); return `<span class="muted">‹</span><button class="crumb ${pth === path ? 'cur' : ''}" data-action="folder-go" data-key="${key}" data-path="${esc(pth)}">${esc(n)}</button>`; }));
+  return `<div class="folder-bar"><div class="crumbs">${crumbs.join('')}</div><span class="spacer"></span>
+      <button class="btn small" data-action="folder-new" data-key="${key}">+ תיקייה${path ? ' פנימית' : ''}</button>
+      ${path ? `<button class="btn small ghost" data-action="folder-rename" data-key="${key}">שינוי שם</button><button class="btn small ghost" data-action="folder-del" data-key="${key}">מחיקת תיקייה</button>` : ''}</div>
+    ${kids.length ? `<div class="folder-grid">${kids.map((f) => `<div class="folder-tile" data-action="folder-go" data-key="${key}" data-path="${esc(f)}">
+      <span class="ficon">📁</span><span class="fname">${esc(f.split('/').pop())}</span><span class="muted fcount">${folderItems(key).filter((x) => underFolder(x, f)).length}</span></div>`).join('')}</div>` : ''}`;
+}
+const moveBtn = (key, i) => (foldersOf(key).length ? `<button class="btn small ghost" data-action="folder-move" data-key="${key}" data-i="${i}" title="העברה לתיקייה">📁 העברה</button>` : '');
+
+function folderNameModal(title, value, onOk) {
+  const box = modal(`<h2>${title}</h2><div class="field"><label>שם התיקייה</label><input name="name" value="${esc(value || '')}"></div>
+    <div class="actions"><button class="btn primary" data-m="ok">שמירה</button><button class="btn" data-m="cancel">ביטול</button></div>`);
+  const inp = $('input', box); inp.focus(); inp.select();
+  const go = async () => {
+    const n = inp.value.trim().replace(/\s+/g, ' ');
+    if (!n) { toast('צריך שם'); return; } if (/[\/\\:*?"<>|]/.test(n)) { toast('בלי התווים / \\ : * ? " < > |'); return; }
+    if (await onOk(n) !== false) { closeModal(); render(); }
+  };
+  inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  box.onclick = (e) => { const m = e.target.dataset.m; if (m === 'ok') go(); else if (m === 'cancel') closeModal(); };
+}
+
+Object.assign(ACTIONS_EXTRA, {
+  'folder-go'(d) { S.folderAt[d.key] = d.path; render(); },
+  'folder-new'(d) {
+    const cur = curFolder(d.key);
+    folderNameModal(cur ? `תיקייה פנימית בתוך "${esc(cur.split('/').pop())}"` : 'תיקייה חדשה', '', async (n) => {
+      const path = cur ? `${cur}/${n}` : n; const list = foldersOf(d.key);
+      if (list.includes(path)) { toast('כבר יש תיקייה בשם הזה'); return false; }
+      list.push(path);
+      if (d.key === 'references') await S.store.dir(`06_references/${path}`);
+      await save(); toast(`נוצרה התיקייה "${n}"`);
+    });
+  },
+  'folder-rename'(d) {
+    const cur = curFolder(d.key); if (!cur) return;
+    folderNameModal('שינוי שם תיקייה', cur.split('/').pop(), async (n) => {
+      const to = parentOf(cur) ? `${parentOf(cur)}/${n}` : n; if (to === cur) return;
+      const list = foldersOf(d.key); if (list.includes(to)) { toast('כבר יש תיקייה בשם הזה'); return false; }
+      const swap = (f) => (f === cur ? to : f.startsWith(cur + '/') ? to + f.slice(cur.length) : f);
+      S.project.folders[d.key] = list.map(swap);
+      folderItems(d.key).forEach((x) => { if (x.folder) x.folder = swap(x.folder); });
+      S.folderAt[d.key] = to; await save();
+    });
+  },
+  async 'folder-del'(d) {
+    const cur = curFolder(d.key); if (!cur) return;
+    if (folderItems(d.key).some((x) => underFolder(x, cur))) { toast('התיקייה לא ריקה. קודם להעביר ממנה את הפריטים'); return; }
+    S.project.folders[d.key] = foldersOf(d.key).filter((f) => f !== cur && !f.startsWith(cur + '/'));
+    S.folderAt[d.key] = parentOf(cur); await save(); render(); toast('התיקייה נמחקה (שום קובץ לא נמחק)');
+  },
+  'folder-move'(d, ev) {
+    ev?.stopPropagation();
+    const item = folderItems(d.key)[Number(d.i)]; if (!item) return;
+    const opts = [''].concat(foldersOf(d.key).slice().sort((a, b) => a.localeCompare(b, 'he')));
+    const box = modal(`<h2>העברה לתיקייה</h2><p class="muted">${esc(item.name || item.title || '')}</p>
+      <div class="field"><select name="to">${opts.map((f) => `<option value="${esc(f)}" ${f === (item.folder || '') ? 'selected' : ''}>${f ? esc(f.split('/').join(' ‹ ')) : 'ראשי (בלי תיקייה)'}</option>`).join('')}</select></div>
+      <div class="actions"><button class="btn primary" data-m="ok">העברה</button><button class="btn" data-m="cancel">ביטול</button></div>`);
+    box.onclick = async (e) => {
+      const m = e.target.dataset.m; if (!m) return;
+      if (m === 'ok') { item.folder = $('select', box).value; await save(); toast('הועבר'); }
+      closeModal(); render();
+    };
+  },
+});
 
 Object.assign(ACTIONS, ACTIONS_EXTRA);
 

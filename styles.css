@@ -143,3 +143,15 @@ td input:hover,td input:focus,td select:hover{border-color:var(--line);backgroun
 .lib-chip{cursor:pointer;user-select:none}
 .lib-chip.on{border-color:var(--accent);color:var(--accent);background:rgba(232,185,74,.12)}
 .req-pill{border-color:var(--accent);color:var(--accent);cursor:pointer}
+/* v0.6: folders */
+.folder-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0 10px}
+.crumbs{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.crumb{background:none;border:none;color:var(--muted);cursor:pointer;padding:4px 6px;border-radius:6px;font-size:14px}
+.crumb:hover{background:var(--panel2);color:var(--text)}
+.crumb.cur{color:var(--accent);font-weight:600}
+.folder-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-bottom:14px}
+.folder-tile{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;cursor:pointer}
+.folder-tile:hover{border-color:var(--accent)}
+.folder-tile .ficon{font-size:20px}
+.folder-tile .fname{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.folder-tile .fcount{font-size:12px}
