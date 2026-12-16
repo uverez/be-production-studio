@@ -184,39 +184,91 @@ async function selectTake(id) {
 }
 
 /* ---------------- opening projects ---------------- */
+const APP_URL = 'https://uverez.github.io/be-production-studio/';
+const inFrame = (() => { try { return window.self !== window.top; } catch { return true; } })();
+
+function frameNotice() {
+  // Inside an embedded preview (e.g. the claude.ai artifact) the browser blocks folder access.
+  const box = modal(`<h2>כאן אפשר רק לצפות בדמו</h2>
+    <p class="muted">בתצוגה המקדימה הדפדפן חוסם גישה לתיקיות במחשב. כדי לעבוד על הפקות אמיתיות צריך לפתוח את האפליקציה עצמה (ב-Chrome) ולהתקין אותה.</p>
+    <div class="actions"><a class="btn primary" href="${APP_URL}" target="_blank" rel="noopener">פתיחת האפליקציה</a><button class="btn" data-m="cancel">סגירה</button></div>`);
+  box.onclick = (e) => { if (e.target.dataset.m) closeModal(); };
+}
+
+async function getRecent() { return (await idb.get('recent').catch(() => null)) || []; }
+async function rememberRecent(handle, name) {
+  const list = await getRecent(); const out = [{ name, folder: handle.name, handle }];
+  for (const r of list) {
+    let same = false; try { same = await r.handle.isSameEntry(handle); } catch { same = false; }
+    if (!same) out.push(r);
+  }
+  await idb.set('recent', out.slice(0, 10));
+}
+async function forgetRecent(i) { const list = await getRecent(); list.splice(i, 1); await idb.set('recent', list); }
+
 async function openFolder(handle) {
+  if (inFrame) { frameNotice(); return; }
   if (!window.showDirectoryPicker && !handle) { toast('הדפדפן לא תומך בגישה לתיקיות. צריך Chrome או Edge.'); return; }
   try {
-    handle = handle || await window.showDirectoryPicker({ mode: 'readwrite' });
-    if ((await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') return;
+    handle = handle || await window.showDirectoryPicker({ mode: 'readwrite', id: 'be-studio' });
+    if ((await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') { toast('בלי הרשאה לתיקייה אי אפשר לפתוח את ההפקה'); return; }
     const store = new FsStore(handle);
     let project;
     if (await store.exists('project.json')) { project = JSON.parse(await store.readText('project.json')); await store.dir('00_inbox'); }
     else {
-      const name = prompt('בתיקייה הזאת אין עדיין הפקה. שם להפקה החדשה:', handle.name);
+      const name = prompt(`בתיקייה "${handle.name}" אין עדיין הפקה.\nאם רצית לפתוח הפקה קיימת, לחץ ביטול ובחר את התיקייה של ההפקה עצמה.\nלפתוח כאן הפקה חדשה? שם להפקה:`, handle.name);
       if (!name) return;
       project = emptyProject(name);
       for (const d of DIRS) await store.dir(d);
     }
+    edStop?.();
     project.timeline = project.timeline || [];
     S.store = store; S.project = project;
+    S.inboxShot = null; S.lb = null;
     await refreshInbox();
-    await save(); await idb.set('lastFolder', handle);
+    await save(); await idb.set('lastFolder', handle); await rememberRecent(handle, project.name);
     S.section = 'overview'; render();
     toast(`נפתחה ההפקה "${project.name}"`);
-  } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast('לא הצלחתי לפתוח את התיקייה'); } }
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    console.error(e);
+    if (e.name === 'SecurityError' || e.name === 'NotAllowedError') { frameNotice(); return; }
+    toast('לא הצלחתי לפתוח את התיקייה: ' + (e.message || e.name));
+  }
+}
+
+async function switchProject() {
+  if (inFrame) { frameNotice(); return; }
+  const list = await getRecent();
+  const cur = S.store && !S.store.demo && S.store.root;
+  const rows = await Promise.all(list.map(async (r, i) => {
+    let isCur = false; try { isCur = !!cur && await r.handle.isSameEntry(cur); } catch { isCur = false; }
+    return `<div class="recent-row${isCur ? ' cur' : ''}"><button class="btn${isCur ? '' : ' primary'}" data-m="open" data-i="${i}" ${isCur ? 'disabled' : ''}>${esc(r.name)}${isCur ? ' (פתוחה עכשיו)' : ''}</button>
+      <span class="muted" dir="ltr">${esc(r.folder)}</span><button class="btn small ghost" data-m="forget" data-i="${i}" title="הסרה מהרשימה (לא מוחק כלום מהמחשב)">✕</button></div>`;
+  }));
+  const box = modal(`<h2>החלפת הפקה</h2>
+    ${list.length ? `<div class="recent">${rows.join('')}</div>` : '<p class="muted">עוד לא נפתחו הפקות. בחר תיקיית הפקה.</p>'}
+    <div class="actions"><button class="btn" data-m="other">פתיחת תיקייה אחרת…</button><button class="btn" data-m="new">הפקה חדשה</button><button class="btn" data-m="cancel">סגירה</button></div>`);
+  box.onclick = async (e) => {
+    const b = e.target.closest('[data-m]'); if (!b) return;
+    const m = b.dataset.m; const i = Number(b.dataset.i);
+    if (m === 'forget') { await forgetRecent(i); closeModal(); switchProject(); return; }
+    closeModal();
+    if (m === 'open') await openFolder(list[i].handle);
+    else if (m === 'other' || m === 'new') await openFolder();
+  };
 }
 
 async function tryReopenLast() {
   const h = await idb.get('lastFolder').catch(() => null);
   if (!h) return false;
   const box = modal(`<h2>להמשיך מאיפה שעצרת?</h2><p class="muted">התיקייה האחרונה: <b>${esc(h.name)}</b></p>
-    <div class="actions"><button class="btn primary" data-m="ok">פתיחה</button><button class="btn" data-m="cancel">לא עכשיו</button></div>`);
+    <div class="actions"><button class="btn primary" data-m="ok">פתיחה</button><button class="btn" data-m="switch">הפקה אחרת</button><button class="btn" data-m="cancel">לא עכשיו</button></div>`);
   return new Promise((res) => {
     box.onclick = async (e) => {
       const m = e.target.dataset.m; if (!m) return;
       closeModal();
-      if (m === 'ok') { await openFolder(h); res(true); } else res(false);
+      if (m === 'ok') { await openFolder(h); res(true); } else if (m === 'switch') { await switchProject(); res(true); } else res(false);
     };
   });
 }
@@ -346,7 +398,7 @@ function welcome() {
     <p>ניהול הפקה מתסריט ועד מוצר סופי. כל החומרים נשמרים בתיקיית ההפקה במחשב שלך, והאפליקציה מציגה ומסדרת אותם.</p>
     <div class="toolbar" style="justify-content:center">
       <button class="btn primary" data-action="new-project">הפקה חדשה</button>
-      <button class="btn" data-action="open-folder">פתיחת תיקיית הפקה קיימת</button>
+      <button class="btn" data-action="switch-project">פתיחת הפקה קיימת</button>
       <button class="btn" data-action="demo">לנסות על פרויקט דמו</button>
     </div>
     ${window.showDirectoryPicker ? '' : '<p style="color:var(--red)">הדפדפן הזה לא תומך בגישה לתיקיות. אפשר לנסות את הדמו, אבל לעבודה אמיתית צריך Chrome או Edge.</p>'}
@@ -742,6 +794,7 @@ const ACTIONS = {
   nav(d) { edStop(); S.section = d.id; S.focusShot = null; render(); $('#view').scrollTop = 0; },
   'nav-shot'(d) { S.focusShot = { shot: d.shot, kind: d.kind }; render(); setTimeout(() => $('#view').scrollTo({ top: $('#view').scrollHeight, behavior: 'smooth' }), 50); },
   'open-folder'() { openFolder(); },
+  'switch-project'() { switchProject(); },
   'new-project'() { openFolder(); },
   demo() { loadDemo(); },
   'toggle-drafts'(d) { const sel = S.showDrafts[d.key]; S.showDrafts[d.key] = !(sel ?? true); render(); },
@@ -959,6 +1012,5 @@ document.addEventListener('keydown', (e) => {
 /* ---------------- boot ---------------- */
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
-const inFrame = (() => { try { return window.self !== window.top; } catch { return true; } })();
 if (new URLSearchParams(location.search).has('demo') || location.hash === '#demo' || inFrame) loadDemo();
 else tryReopenLast();

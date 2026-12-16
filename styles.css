@@ -124,3 +124,8 @@ td input:hover,td input:focus,td select:hover{border-color:var(--line);backgroun
 .ed-panel{margin-top:12px}
 
 .btn:disabled{opacity:.4;cursor:default}
+
+.recent { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; max-height: 50vh; overflow: auto; }
+.recent-row { display: flex; align-items: center; gap: 10px; }
+.recent-row .btn:first-child { flex: 1; text-align: start; }
+.recent-row .muted { font-size: 12px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
