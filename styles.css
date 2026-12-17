@@ -172,3 +172,23 @@ html,body{font-family:Rubik,Assistant,Heebo,Arial,sans-serif}
 .thumb .tag,.thumb .cost-tag,.thumb .copy-tag,.ed-label,.ed-clip .ed-id,.ed-clip .ed-dur,.lb-bar,.lb-bar .prompt{color:#fff}
 .lightbox .btn{color:#3b3766}
 .lightbox .btn:hover:not(:disabled),.lightbox .btn.primary{color:#fff}
+
+/* v0.8: a color per menu button; the current screen stays white with a colored frame */
+#nav button{--c:#4b3db3}
+#nav button:nth-child(1){--c:#4b3db3}
+#nav button:nth-child(2){--c:#1c7ed6}
+#nav button:nth-child(3){--c:#0ca678}
+#nav button:nth-child(4){--c:#e8590c}
+#nav button:nth-child(5){--c:#ae3ec9}
+#nav button:nth-child(6){--c:#2f9e44}
+#nav button:nth-child(7){--c:#d6336c}
+#nav button:nth-child(8){--c:#1098ad}
+#nav button:nth-child(9){--c:#f08c00}
+#nav button:nth-child(10){--c:#7048e8}
+#nav button:nth-child(11){--c:#e03131}
+#nav button:nth-child(12){--c:#5c7c1f}
+#nav button:nth-child(13){--c:#3b5bdb}
+#nav button:hover,#nav button.active:hover{background:linear-gradient(var(--c),color-mix(in srgb,var(--c) 65%,#000));border-color:var(--c);color:#fff;box-shadow:0 6px 14px color-mix(in srgb,var(--c) 40%,transparent)}
+#nav button:hover .count,#nav button.active:hover .count{color:#ffffffd9}
+#nav button.active:not(:hover){background:linear-gradient(#fff,#eeecf1);border:2px solid var(--c);color:var(--c);font-weight:700;box-shadow:0 4px 10px #2a23501c}
+#nav button.active:not(:hover) .count{color:var(--c)}
