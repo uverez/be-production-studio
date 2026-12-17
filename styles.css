@@ -1,3 +1,4 @@
+@import url("https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap");
 :root{
   --bg:#0e0f12; --panel:#16181d; --panel2:#1d2027; --line:#2a2e37; --text:#e8e9ec; --muted:#8b909c;
   --accent:#e6b94a; --green:#3ecf8e; --red:#ef6461; --blue:#5aa9ff; --radius:10px;
@@ -155,3 +156,19 @@ td input:hover,td input:focus,td select:hover{border-color:var(--line);backgroun
 .folder-tile .ficon{font-size:20px}
 .folder-tile .fname{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .folder-tile .fcount{font-size:12px}
+
+/* v0.7: look of "דשבורד יובל" + pill buttons */
+:root{--bg:#eceef2;--panel:#fff;--panel2:#f1f3f8;--line:#e7e9f0;--text:#1d2236;--muted:#6b7288;--accent:#7a5ad8;--green:#178a5e;--red:#d64541;--blue:#2f7fd1;--radius:18px;color-scheme:light}
+html,body{font-family:Rubik,Assistant,Heebo,Arial,sans-serif}
+#sidebar{margin:12px;border:0;border-radius:28px;box-shadow:0 8px 24px #2a235014}
+.card,.shot-block,.stat,.folder-tile,.ed-strip,.modal .box{border:0;box-shadow:0 6px 18px #2a235012}
+.scene-text{color:var(--text)}
+.brand .dot{background:linear-gradient(135deg,#25b6a4,#3b8de0,#8b5fd6)}
+.btn,#nav button,.side-foot .btn{border-radius:999px;border:1px solid #dcd9e2;background:linear-gradient(#fff,#eeecf1);color:#3b3766;box-shadow:0 4px 10px #2a23501c,inset 0 1px 0 #fff}
+#nav{gap:8px;padding:2px}
+#nav button{box-sizing:border-box;padding:9px 16px}
+.btn:hover:not(:disabled),#nav button:hover,#nav button.active,.btn.primary,.btn.accent:hover{background:linear-gradient(#5546c4,#2b2174);border-color:#2b2174;color:#fff;box-shadow:0 6px 14px #3d2f9c55,inset 0 1px 0 #ffffff40}
+.btn:hover:not(:disabled) .count,#nav button:hover .count,#nav button.active .count{color:#d9d5f5}
+.thumb .tag,.thumb .cost-tag,.thumb .copy-tag,.ed-label,.ed-clip .ed-id,.ed-clip .ed-dur,.lb-bar,.lb-bar .prompt{color:#fff}
+.lightbox .btn{color:#3b3766}
+.lightbox .btn:hover:not(:disabled),.lightbox .btn.primary{color:#fff}
